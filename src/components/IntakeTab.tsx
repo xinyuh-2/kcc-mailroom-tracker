@@ -75,6 +75,9 @@ export default function IntakeTab({ directory, onSaved }: Props) {
   const previewsRef = useRef<string[]>([]);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [canTorch, setCanTorch] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -95,9 +98,23 @@ export default function IntakeTab({ directory, onSaved }: Props) {
     };
   }, []);
 
+  async function detectTorchSupport(html5QrCode: Html5Qrcode) {
+    try {
+      const capabilities = html5QrCode.getRunningTrackCapabilities() as MediaTrackCapabilities & {
+        torch?: boolean;
+      };
+      setCanTorch(Boolean(capabilities?.torch));
+    } catch {
+      setCanTorch(false);
+    }
+  }
+
   async function startScanner() {
     if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
     setIsScanning(true);
+    setTorchOn(false);
+    setCanTorch(false);
+    setZoomed(false);
 
     scanTimeoutRef.current = setTimeout(async () => {
       try {
@@ -109,6 +126,8 @@ export default function IntakeTab({ directory, onSaved }: Props) {
             Html5QrcodeSupportedFormats.EAN_13,
             Html5QrcodeSupportedFormats.UPC_A,
             Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.DATA_MATRIX,
+            Html5QrcodeSupportedFormats.PDF_417,
           ],
           experimentalFeatures: { useBarCodeDetectorIfSupported: true },
           verbose: false,
@@ -118,29 +137,65 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         await html5QrCode.start(
           { facingMode: 'environment' },
           {
-            fps: 20,
+            fps: 10,
             qrbox: (viewfinderWidth, viewfinderHeight) => ({
-              width: Math.floor(viewfinderWidth * 0.9),
-              height: Math.floor(viewfinderHeight * 0.35),
+              width: Math.floor(viewfinderWidth * 0.88),
+              height: Math.floor(viewfinderHeight * 0.4),
             }),
             videoConstraints: {
-              facingMode: 'environment',
-              width: { min: 1280, ideal: 1920 },
-              height: { min: 720, ideal: 1080 },
-              advanced: [{ focusMode: 'continuous' } as any],
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
             },
           },
           (decodedText) => {
+            if (typeof navigator !== 'undefined' && navigator.vibrate) {
+              navigator.vibrate(100);
+            }
             setTrackingNum(decodedText);
             void stopScanner();
           },
           () => {}
         );
+
+        await detectTorchSupport(html5QrCode);
+
+        try {
+          await html5QrCode.applyVideoConstraints({
+            advanced: [{ focusMode: 'continuous' } as any],
+          });
+        } catch {}
       } catch {
         alert('Camera permission denied or unavailable. Make sure you are using HTTPS.');
         setIsScanning(false);
       }
     }, 100);
+  }
+
+  async function toggleTorch() {
+    if (!scannerRef.current) return;
+    const next = !torchOn;
+    try {
+      await scannerRef.current.applyVideoConstraints({
+        advanced: [{ torch: next } as any],
+      });
+      setTorchOn(next);
+    } catch {
+      setCanTorch(false);
+    }
+  }
+
+  async function toggleZoom() {
+    if (!scannerRef.current) return;
+    const next = !zoomed;
+    try {
+      await scannerRef.current.applyVideoConstraints({
+        advanced: [{ zoom: next ? 2.0 : 1.0 } as any],
+      });
+      setZoomed(next);
+    } catch {
+      alert('Camera zoom is not supported on this device.');
+    }
   }
 
   async function stopScanner() {
@@ -155,6 +210,9 @@ export default function IntakeTab({ directory, onSaved }: Props) {
       } catch {}
       scannerRef.current = null;
     }
+    setTorchOn(false);
+    setCanTorch(false);
+    setZoomed(false);
     setIsScanning(false);
   }
 
@@ -315,8 +373,63 @@ export default function IntakeTab({ directory, onSaved }: Props) {
             {isScanning ? 'Stop' : 'Scan Barcode'}
           </button>
         </div>
+
         {isScanning && (
-          <div id="barcode-reader" className="mt-3 border-2 border-gray-400 rounded-lg overflow-hidden" />
+          <div className="mt-3 relative rounded-xl overflow-hidden border-2 border-gray-900 bg-black shadow-xl">
+            <style>{`
+              @keyframes laserScan {
+                0%, 100% { transform: translateY(-42px); opacity: 0.85; }
+                50% { transform: translateY(42px); opacity: 1; }
+              }
+              #barcode-reader video {
+                object-fit: cover !important;
+                width: 100% !important;
+              }
+              #qr-shaded-region {
+                border-color: rgba(0, 0, 0, 0.65) !important;
+              }
+            `}</style>
+
+            <div id="barcode-reader" className="w-full" />
+
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div
+                className="w-[84%] h-[3px] rounded-full bg-emerald-400"
+                style={{
+                  boxShadow: '0 0 14px 3px rgba(52, 211, 153, 0.95), 0 0 4px 1px #ffffff',
+                  animation: 'laserScan 1.8s ease-in-out infinite',
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-2 text-white">
+              <span className="text-xs font-semibold text-gray-300">
+                Hold ~6–10 in back &amp; align with laser
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={toggleZoom}
+                  className={`px-3 py-1 rounded text-xs font-bold transition ${
+                    zoomed ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-100'
+                  }`}
+                >
+                  {zoomed ? '2x Zoom ON' : '1x Zoom'}
+                </button>
+                {canTorch && (
+                  <button
+                    type="button"
+                    onClick={toggleTorch}
+                    className={`px-3 py-1 rounded text-xs font-bold transition ${
+                      torchOn ? 'bg-amber-500 text-black' : 'bg-gray-700 hover:bg-gray-600 text-gray-100'
+                    }`}
+                  >
+                    {torchOn ? 'Flash ON' : 'Flash'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
