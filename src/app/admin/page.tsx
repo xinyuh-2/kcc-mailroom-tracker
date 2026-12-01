@@ -70,6 +70,51 @@ export default function AdminDashboardPage() {
     );
   }
 
+  function sanitizeFilePart(value: string): string {
+    return (value || 'package').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+  }
+
+  function guessExtensionFromUrlOrMime(url: string, mimeType?: string): string {
+    if (mimeType?.includes('png')) return 'png';
+    if (mimeType?.includes('webp')) return 'webp';
+    if (mimeType?.includes('gif')) return 'gif';
+    if (mimeType?.includes('jpeg') || mimeType?.includes('jpg')) return 'jpg';
+    const clean = url.split('?')[0].toLowerCase();
+    if (clean.endsWith('.png')) return 'png';
+    if (clean.endsWith('.webp')) return 'webp';
+    if (clean.endsWith('.gif')) return 'gif';
+    if (clean.endsWith('.jpeg')) return 'jpeg';
+    return 'jpg';
+  }
+
+  async function triggerSingleFileDownload(url: string, filename: string): Promise<void> {
+    if (!url) return;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Fetch failed');
+      const blob = await response.blob();
+      const ext = guessExtensionFromUrlOrMime(url, blob.type);
+      const finalName = filename.includes('.') ? filename : `${filename}.${ext}`;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = finalName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.target = '_blank';
+      link.rel = 'noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+  }
+
   async function loadAllData() {
     setLoading(true);
     const [pkgRes, delRes, dirRes] = await Promise.all([
@@ -428,7 +473,8 @@ export default function AdminDashboardPage() {
     await loadAllData();
   }
 
-  function exportToCsv(rows: AdminPackageRow[], filenamePrefix = 'mailroom-export') {
+  async function exportToCsv(rows: AdminPackageRow[], filenamePrefix = 'mailroom-export') {
+    const dateStamp = new Date().toISOString().slice(0, 10);
     const headers = [
       'Tracking Number',
       'Status',
@@ -446,10 +492,12 @@ export default function AdminDashboardPage() {
       'Public Notes',
       'Manager-Only Comment',
       'Has Signature',
+      'Downloaded Arrival Files',
+      'Downloaded Delivery Files',
+      'Downloaded Signature File',
       'Arrival Photo URLs',
       'Delivery Photo URLs',
       'Signature URL / Data',
-      'All Media & Signature URLs',
     ];
 
     const escapeCsv = (val: unknown) => {
@@ -457,60 +505,135 @@ export default function AdminDashboardPage() {
       return `"${str.replace(/"/g, '""')}"`;
     };
 
-    const lines = [
-      headers.join(','),
-      ...rows.map((p) => {
+    const filesToDownload: { url: string; filename: string }[] = [];
+
+    const enrichedRows = await Promise.all(
+      rows.map(async (p) => {
         const rec = p as AdminPackageRow & Record<string, unknown>;
-        const arrivalUrls = Array.from(
+        const tag = sanitizeFilePart(p.tracking_number || String(p.id));
+
+        const rawArrival = Array.from(
           new Set([...normalizeList(rec.photo_urls), ...normalizeList(p.photo_url)])
         );
-        const deliveryUrls = Array.from(
+        const rawDelivery = Array.from(
           new Set([
             ...normalizeList(rec.delivery_photo_urls),
             ...normalizeList(p.delivery_photo_url),
           ])
         );
-        const sigValue = extractSignatureRaw(rec);
-        const allMedia = [
-          ...arrivalUrls.map((u) => `Arrival: ${u}`),
-          ...deliveryUrls.map((u) => `Delivery: ${u}`),
-          ...(sigValue ? [`Signature: ${sigValue}`] : []),
-        ];
+        const rawSig = extractSignatureRaw(rec);
 
-        return [
-          p.tracking_number,
-          p.status,
-          p.recipient_name,
-          p.recipient_email,
-          p.building,
-          p.room_number,
-          p.carrier,
-          p.carrier_type,
-          p.received_at,
-          p.received_by,
-          p.delivered_at,
-          p.delivered_by,
-          p.picked_up_by,
-          p.notes,
-          p.manager_notes,
-          sigValue ? 'Yes' : 'No',
-          arrivalUrls.join(' | '),
-          deliveryUrls.join(' | '),
-          sigValue,
-          allMedia.join(' | '),
-        ]
-          .map(escapeCsv)
-          .join(',');
-      }),
+        const resolvedArrival = await Promise.all(rawArrival.map(resolveSignedUrl));
+        const resolvedDelivery = await Promise.all(rawDelivery.map(resolveSignedUrl));
+
+        let resolvedSig = '';
+        if (rawSig && rawSig.trim()) {
+          const trimmed = rawSig.trim();
+          if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
+            resolvedSig = trimmed;
+          } else if (
+            trimmed.startsWith('http') ||
+            trimmed.includes('/package-photos/') ||
+            !trimmed.includes(' ')
+          ) {
+            const signed = await resolveSignedUrl(trimmed);
+            resolvedSig =
+              signed.startsWith('http') || signed.startsWith('data:image/')
+                ? signed
+                : `data:image/png;base64,${trimmed}`;
+          } else {
+            resolvedSig = `data:image/png;base64,${trimmed}`;
+          }
+        }
+
+        const arrivalNames = resolvedArrival.map((u, idx) => {
+          const ext = guessExtensionFromUrlOrMime(u);
+          const name = `${tag}-arrival-${idx + 1}.${ext}`;
+          if (u) filesToDownload.push({ url: u, filename: name });
+          return name;
+        });
+
+        const deliveryNames = resolvedDelivery.map((u, idx) => {
+          const ext = guessExtensionFromUrlOrMime(u);
+          const name = `${tag}-delivery-${idx + 1}.${ext}`;
+          if (u) filesToDownload.push({ url: u, filename: name });
+          return name;
+        });
+
+        let sigFileName = '';
+        if (resolvedSig) {
+          const ext = guessExtensionFromUrlOrMime(resolvedSig, 'image/png');
+          sigFileName = `${tag}-signature.${ext}`;
+          filesToDownload.push({ url: resolvedSig, filename: sigFileName });
+        }
+
+        return {
+          p,
+          resolvedSig,
+          arrivalNames,
+          deliveryNames,
+          sigFileName,
+          resolvedArrival,
+          resolvedDelivery,
+        };
+      })
+    );
+
+    const lines = [
+      headers.join(','),
+      ...enrichedRows.map(
+        ({
+          p,
+          resolvedSig,
+          arrivalNames,
+          deliveryNames,
+          sigFileName,
+          resolvedArrival,
+          resolvedDelivery,
+        }) =>
+          [
+            p.tracking_number,
+            p.status,
+            p.recipient_name,
+            p.recipient_email,
+            p.building,
+            p.room_number,
+            p.carrier,
+            p.carrier_type,
+            p.received_at,
+            p.received_by,
+            p.delivered_at,
+            p.delivered_by,
+            p.picked_up_by,
+            p.notes,
+            p.manager_notes,
+            resolvedSig ? 'Yes' : 'No',
+            arrivalNames.join(' | '),
+            deliveryNames.join(' | '),
+            sigFileName,
+            resolvedArrival.join(' | '),
+            resolvedDelivery.join(' | '),
+            resolvedSig,
+          ]
+            .map(escapeCsv)
+            .join(',')
+      ),
     ];
 
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const csvBlob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const csvUrl = URL.createObjectURL(csvBlob);
+    const csvLink = document.createElement('a');
+    csvLink.href = csvUrl;
+    csvLink.download = `${filenamePrefix}-${dateStamp}.csv`;
+    document.body.appendChild(csvLink);
+    csvLink.click();
+    csvLink.remove();
+    setTimeout(() => URL.revokeObjectURL(csvUrl), 1500);
+
+    for (const item of filesToDownload) {
+      await triggerSingleFileDownload(item.url, item.filename);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }
 
   if (!unlocked) {
@@ -599,7 +722,7 @@ export default function AdminDashboardPage() {
             </button>
             <button
               type="button"
-              onClick={() => exportToCsv(filteredPackages, 'mailroom-filtered-export')}
+              onClick={() => void exportToCsv(filteredPackages, 'mailroom-filtered-export')}
               className="px-4 py-2.5 rounded-lg font-bold text-sm bg-emerald-700 hover:bg-emerald-800 text-white"
             >
               Export Filtered CSV ({filteredPackages.length})
@@ -678,7 +801,7 @@ export default function AdminDashboardPage() {
                   <button
                     type="button"
                     onClick={() =>
-                      exportToCsv(selectedPackages, 'mailroom-selected-export')
+                      void exportToCsv(selectedPackages, 'mailroom-selected-export')
                     }
                     className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
                   >
