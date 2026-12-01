@@ -7,6 +7,7 @@ import { formatDateTime } from '@/lib/media';
 import IntakeTab from '@/components/IntakeTab';
 import DeliveryTab from '@/components/DeliveryTab';
 import SecurityGuardManager from '@/components/SecurityGuardManager';
+import SecurityGuardTab from '@/components/SecurityGuardTab';
 
 // Optional simple passcode gate (set NEXT_PUBLIC_ADMIN_PIN in .env.local, defaults to 8080)
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '8080';
@@ -27,8 +28,9 @@ type AdminPackageRow = PackageItem & {
 export default function AdminDashboardPage() {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
-
-  const [activeView, setActiveView] = useState<'records' | 'intake' | 'delivery' | 'guards'>('records');
+  const [activeView, setActiveView] = useState<
+  'records' | 'intake' | 'delivery' | 'guards' | 'guard-intake'
+>('records');
   const [packages, setPackages] = useState<AdminPackageRow[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -134,8 +136,9 @@ export default function AdminDashboardPage() {
     ]);
     if (pkgRes.error) console.error('Packages:', pkgRes.error);
     if (delRes.error) console.error('Deliveries:', delRes.error);
-    if (dirRes.error) console.error('Directory:', dirRes.error);
-
+    if (dirRes.error) {
+       console.error('Directory error:', dirRes.error.message);
+}
     const deliveryById = new Map<
       string,
       {
@@ -859,6 +862,17 @@ export default function AdminDashboardPage() {
               Security Guards
             </button>
             <button
+             type="button"
+             onClick={() => setActiveView('guard-intake')}
+             className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
+             activeView === 'guard-intake'
+               ? 'bg-teal-700 text-white'
+               : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+            }`}
+           >
+  Security Guard Intake
+</button>
+            <button
               type="button"
               onClick={() => void exportToCsv(filteredPackages, 'mailroom-filtered-export')}
               className="px-4 py-2.5 rounded-lg font-bold text-sm bg-emerald-700 hover:bg-emerald-800 text-white"
@@ -885,9 +899,16 @@ export default function AdminDashboardPage() {
           <DeliveryTab packages={packages} directory={directory} onSaved={loadAllData} />
         )}
 
-        {/* Dedicated Security Guard Roster View */}
-        {activeView === 'guards' && <SecurityGuardManager />}
+{/* Dedicated Security Guard Roster View */}
+{activeView === 'guards' && <SecurityGuardManager />}
 
+{/* Security Guard Intake View */}
+{activeView === 'guard-intake' && (
+  <SecurityGuardTab
+    directory={directory}
+    onSaved={loadAllData}
+  />
+)}
         
 {/* Master Editable Table */}
 {activeView === 'records' && (
