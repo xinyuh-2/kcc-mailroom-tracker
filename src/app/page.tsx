@@ -4,10 +4,11 @@ import { supabase } from '@/lib/supabase';
 import { DirectoryEntry, PackageItem } from '@/types/mailroom';
 import { fetchDirectory } from '@/lib/directory';
 import IntakeTab from '@/components/IntakeTab';
+import SecurityGuardTab from '@/components/SecurityGuardTab';
 import DeliveryTab from '@/components/DeliveryTab';
 import PackageLogTable from '@/components/PackageLogTable';
 
-type AppView = 'intake' | 'delivery' | 'log';
+type AppView = 'intake' | 'security' | 'delivery' | 'log';
 
 export default function PackageTrackerApp() {
   const [activeView, setActiveView] = useState<AppView>('intake');
@@ -136,6 +137,17 @@ export default function PackageTrackerApp() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveView('security')}
+              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
+                activeView === 'security'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
+            >
+              Security
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveView('delivery')}
               className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
                 activeView === 'delivery'
@@ -172,6 +184,10 @@ export default function PackageTrackerApp() {
           <IntakeTab directory={directory} onSaved={refreshAll} />
         )}
 
+        {activeView === 'security' && (
+          <SecurityGuardTab directory={directory} onSaved={refreshAll} />
+        )}
+
         {activeView === 'delivery' && (
           <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />
         )}
@@ -184,7 +200,7 @@ export default function PackageTrackerApp() {
       {/* AppSheet-style Bottom Navigation Bar for iPhone */}
       <nav
         aria-label="App views"
-        className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-3 shadow-lg"
+        className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-4 shadow-lg"
       >
         <button
           type="button"
@@ -192,7 +208,7 @@ export default function PackageTrackerApp() {
             setActiveView('intake');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className={`py-3.5 text-center text-base font-extrabold border-r border-slate-200 ${
+          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
             activeView === 'intake'
               ? 'bg-blue-50 text-blue-800 border-t-4 border-t-blue-700'
               : 'text-slate-700'
@@ -203,10 +219,24 @@ export default function PackageTrackerApp() {
         <button
           type="button"
           onClick={() => {
+            setActiveView('security');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
+            activeView === 'security'
+              ? 'bg-rose-50 text-rose-800 border-t-4 border-t-rose-700'
+              : 'text-slate-700'
+          }`}
+        >
+          Security
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             setActiveView('delivery');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className={`py-3.5 text-center text-base font-extrabold border-r border-slate-200 ${
+          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
             activeView === 'delivery'
               ? 'bg-green-50 text-green-800 border-t-4 border-t-green-700'
               : 'text-slate-700'
@@ -220,7 +250,7 @@ export default function PackageTrackerApp() {
             setActiveView('log');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className={`py-3.5 text-center text-base font-extrabold ${
+          className={`py-3.5 text-center text-sm font-extrabold ${
             activeView === 'log'
               ? 'bg-slate-100 text-slate-950 border-t-4 border-t-slate-900'
               : 'text-slate-700'
