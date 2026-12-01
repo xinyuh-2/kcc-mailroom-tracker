@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { createWorker } from 'tesseract.js';
+import { supabase } from '@/lib/supabaseClient';
 import { PackageItem } from '@/types/mailroom';
 import { formatDateTime } from '@/lib/media';
 
@@ -21,12 +22,42 @@ function extractTrackingNumberFromText(rawText: string): string | null {
   return best ? best.replace(/[^A-Z0-9]/gi, '').toUpperCase() : null;
 }
 
+async function resolveAccessiblePhotoUrl(urlOrPath: string): Promise<string> {
+  if (urlOrPath.startsWith('blob:') || urlOrPath.startsWith('data:')) {
+    return urlOrPath;
+  }
+
+  const bucketMarker = '/package-photos/';
+  const markerIndex = urlOrPath.indexOf(bucketMarker);
+  const objectPath =
+    markerIndex !== -1
+      ? decodeURIComponent(urlOrPath.slice(markerIndex + bucketMarker.length).split('?')[0])
+      : !urlOrPath.startsWith('http')
+        ? urlOrPath
+        : null;
+
+  if (!objectPath) {
+    return urlOrPath;
+  }
+
+  const { data, error } = await supabase.storage
+    .from('package-photos')
+    .createSignedUrl(objectPath, 60);
+
+  if (error || !data?.signedUrl) {
+    throw new Error(error?.message || 'Could not create signed URL');
+  }
+
+  return data.signedUrl;
+}
+
 async function readTrackingNumberFromImageUrl(imageUrl: string): Promise<string | null> {
+  const accessibleUrl = await resolveAccessiblePhotoUrl(imageUrl);
   const worker = await createWorker('eng');
   try {
     const {
       data: { text },
-    } = await worker.recognize(imageUrl);
+    } = await worker.recognize(accessibleUrl);
     return extractTrackingNumberFromText(text);
   } finally {
     await worker.terminate();
@@ -66,7 +97,7 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
         alert('Could not read a tracking number from this photo.');
       }
     } catch {
-      alert('Failed to read text from photo. If this is a remote image, ensure CORS is enabled.');
+      alert('Failed to read text from photo. Check your Supabase RLS SELECT policy for package-photos.');
     } finally {
       setReadingPhotoIndex(null);
     }
