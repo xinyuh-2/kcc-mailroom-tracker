@@ -48,14 +48,89 @@ const CAMPUS_BUILDINGS = [
   'Other',
 ];
 const MAX_INTAKE_PHOTOS = 4;
+const PENDING_INTAKES_KEY = 'mailroom_pending_intakes_v1';
+const CACHED_INTAKE_DIR_KEY = 'mailroom_cached_directory_v1';
+
+interface QueuedIntakeJob {
+  id: string;
+  createdAt: string;
+  nowIso: string;
+  trackingNumber: string;
+  recipientName: string;
+  recipientEmail: string;
+  building: string;
+  roomNumber: string;
+  receivedBy: string;
+  carrier: string;
+  carrierType: string;
+  notes: string;
+  photoDataUrls: string[];
+  directoryEntry?: {
+    name: string;
+    email: string;
+    building: string;
+    room_number: string;
+  };
+  emailPayload: {
+    type: 'intake';
+    recipient_email: string;
+    recipient_name: string;
+    timestamp: string;
+    packages: {
+      tracking_number: string;
+      carrier: string;
+      building: string;
+      room_number: string;
+      notes: string;
+      photo_url: string | null;
+    }[];
+  } | null;
+}
 
 interface Props {
   directory: DirectoryEntry[];
   onSaved: () => Promise<void> | void;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+function readQueuedIntakes(): QueuedIntakeJob[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PENDING_INTAKES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeQueuedIntakes(jobs: QueuedIntakeJob[]) {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(PENDING_INTAKES_KEY, JSON.stringify(jobs));
+}
+
 export default function IntakeTab({ directory, onSaved }: Props) {
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof window !== 'undefined' ? window.navigator.onLine : true
+  );
+  const [queuedJobs, setQueuedJobs] = useState<QueuedIntakeJob[]>([]);
+  const [localDirectory, setLocalDirectory] = useState<DirectoryEntry[]>(directory);
+
   const [trackingNum, setTrackingNum] = useState('');
   const [recipient, setRecipient] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
@@ -80,6 +155,45 @@ export default function IntakeTab({ directory, onSaved }: Props) {
   const [zoomed, setZoomed] = useState(false);
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setQueuedJobs(readQueuedIntakes());
+
+    if (directory.length > 0) {
+      setLocalDirectory(directory);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(CACHED_INTAKE_DIR_KEY, JSON.stringify(directory));
+      }
+    } else if (typeof window !== 'undefined') {
+      const cached = window.localStorage.getItem(CACHED_INTAKE_DIR_KEY);
+      if (cached) {
+        try {
+          setLocalDirectory(JSON.parse(cached));
+        } catch {
+          // ignore malformed cache
+        }
+      }
+    }
+  }, [directory]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    function handleOnline() {
+      setIsOnline(true);
+      void syncQueuedIntakes();
+    }
+    function handleOffline() {
+      setIsOnline(false);
+    }
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     previewsRef.current = photoPreviews;
@@ -241,18 +355,186 @@ export default function IntakeTab({ directory, onSaved }: Props) {
     syncPhotoPreviews(updated);
   }
 
+  async function syncQueuedIntakes() {
+    if (typeof window !== 'undefined' && !window.navigator.onLine) return;
+    const currentQueue = readQueuedIntakes();
+    if (currentQueue.length === 0) return;
+
+    setSyncing(true);
+    const remaining: QueuedIntakeJob[] = [];
+
+    for (const job of currentQueue) {
+      try {
+        const uploadedPhotoUrls: string[] = [];
+
+        for (let i = 0; i < job.photoDataUrls.length; i++) {
+          const blob = await dataUrlToBlob(job.photoDataUrls[i]);
+          const fileName = `${Date.now()}-${i + 1}-${Math.random()
+            .toString(36)
+            .substring(2, 7)}.jpg`;
+          const { error: uploadError } = await supabase.storage
+            .from('package-photos')
+            .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
+
+          if (uploadError) throw uploadError;
+
+          const { data: publicUrlData } = supabase.storage
+            .from('package-photos')
+            .getPublicUrl(fileName);
+          uploadedPhotoUrls.push(publicUrlData.publicUrl);
+        }
+
+        const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
+
+        const { error: insertError } = await supabase.from('packages').insert([
+          {
+            tracking_number: job.trackingNumber,
+            recipient_name: job.recipientName,
+            recipient_email: job.recipientEmail,
+            building: job.building,
+            room_number: job.roomNumber,
+            received_by: job.receivedBy,
+            picked_up_by: null,
+            carrier: job.carrier,
+            carrier_type: job.carrierType,
+            notes: job.notes,
+            photo_url: primaryPhotoUrl,
+            photo_urls: uploadedPhotoUrls,
+            received_at: job.nowIso,
+            status: 'Pending',
+          },
+        ]);
+
+        if (insertError) throw insertError;
+
+        if (job.directoryEntry) {
+          await saveToDirectory(job.directoryEntry);
+        }
+
+        if (job.emailPayload) {
+          try {
+            await fetch('/api/send-email', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ...job.emailPayload,
+                packages: job.emailPayload.packages.map((pkg) => ({
+                  ...pkg,
+                  photo_url: primaryPhotoUrl,
+                })),
+              }),
+            });
+          } catch (emailErr) {
+            console.error('Failed to send queued intake email:', emailErr);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to sync queued intake, keeping in queue:', err);
+        remaining.push(job);
+      }
+    }
+
+    writeQueuedIntakes(remaining);
+    setQueuedJobs(remaining);
+    setSyncing(false);
+
+    if (remaining.length < currentQueue.length) {
+      await onSaved();
+    }
+  }
+
+  function resetForm() {
+    setTrackingNum('');
+    setRecipient('');
+    setRecipientEmail('');
+    setRoomNumber('');
+    setCustomCarrier('');
+    setCustomCarrierType('');
+    setNotes('');
+    syncPhotoPreviews([]);
+    if (photoInputRef.current) photoInputRef.current.value = '';
+  }
+
   async function handleIntake(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    const uploadedPhotoUrls: string[] = [];
 
-    for (let i = 0; i < photoFiles.length; i++) {
-      const file = photoFiles[i];
+    const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
+    const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
+    const nowIso = new Date().toISOString();
+
+    const compressedPhotos: { blob: Blob; dataUrl: string }[] = [];
+    for (const file of photoFiles) {
       const compressedBlob = await compressImage(file);
+      const dataUrl = await blobToDataUrl(compressedBlob);
+      compressedPhotos.push({ blob: compressedBlob, dataUrl });
+    }
+
+    const offlineNow =
+      (typeof window !== 'undefined' && !window.navigator.onLine) || !isOnline;
+
+    if (offlineNow) {
+      const job: QueuedIntakeJob = {
+        id: `int-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date().toISOString(),
+        nowIso,
+        trackingNumber: trackingNum,
+        recipientName: recipient,
+        recipientEmail,
+        building,
+        roomNumber,
+        receivedBy,
+        carrier: finalCarrier,
+        carrierType: finalCarrierType,
+        notes,
+        photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
+        directoryEntry: recipientEmail.trim()
+          ? {
+              name: recipient,
+              email: recipientEmail,
+              building,
+              room_number: roomNumber,
+            }
+          : undefined,
+        emailPayload: recipientEmail.trim()
+          ? {
+              type: 'intake',
+              recipient_email: recipientEmail,
+              recipient_name: recipient,
+              timestamp: nowIso,
+              packages: [
+                {
+                  tracking_number: trackingNum,
+                  carrier: `${finalCarrier} (${finalCarrierType})`,
+                  building,
+                  room_number: roomNumber,
+                  notes,
+                  photo_url: null,
+                },
+              ],
+            }
+          : null,
+      };
+
+      const nextQueue = [...readQueuedIntakes(), job];
+      writeQueuedIntakes(nextQueue);
+      setQueuedJobs(nextQueue);
+
+      setLoading(false);
+      resetForm();
+      alert(
+        'Offline: Package and photos saved locally. They will upload and sync to Supabase automatically when back online.'
+      );
+      return;
+    }
+
+    const uploadedPhotoUrls: string[] = [];
+    for (let i = 0; i < compressedPhotos.length; i++) {
+      const { blob } = compressedPhotos[i];
       const fileName = `${Date.now()}-${i + 1}-${Math.random().toString(36).substring(2, 7)}.jpg`;
       const { error: uploadError } = await supabase.storage
         .from('package-photos')
-        .upload(fileName, compressedBlob, { contentType: 'image/jpeg' });
+        .upload(fileName, blob, { contentType: 'image/jpeg' });
 
       if (uploadError) {
         alert('Photo upload error: ' + uploadError.message);
@@ -267,9 +549,6 @@ export default function IntakeTab({ directory, onSaved }: Props) {
     }
 
     const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
-    const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
-    const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
-    const nowIso = new Date().toISOString();
 
     const { error } = await supabase.from('packages').insert([
       {
@@ -330,24 +609,42 @@ export default function IntakeTab({ directory, onSaved }: Props) {
     }
 
     setLoading(false);
-    setTrackingNum('');
-    setRecipient('');
-    setRecipientEmail('');
-    setRoomNumber('');
-    setCustomCarrier('');
-    setCustomCarrierType('');
-    setNotes('');
-    syncPhotoPreviews([]);
-    if (photoInputRef.current) photoInputRef.current.value = '';
+    resetForm();
     await onSaved();
     alert('Package logged successfully!');
   }
 
   return (
     <form onSubmit={handleIntake} className="space-y-5 bg-white p-7 rounded-xl shadow-lg border border-gray-200">
-      <div className="flex justify-between items-center border-b pb-3">
-        <h2 className="text-xl font-extrabold text-gray-900">Incoming Package Intake</h2>
-        <span className="text-sm font-semibold text-gray-600 bg-gray-100 px-2.5 py-1 rounded">Auto-timestamped</span>
+      <div className="flex flex-wrap justify-between items-center gap-3 border-b pb-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-xl font-extrabold text-gray-900">Incoming Package Intake</h2>
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${
+              isOnline
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-amber-100 text-amber-900'
+            }`}
+          >
+            {isOnline ? 'Online' : 'Offline Mode (Saving Locally)'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {queuedJobs.length > 0 && (
+            <button
+              type="button"
+              disabled={!isOnline || syncing}
+              onClick={() => void syncQueuedIntakes()}
+              className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
+            >
+              {syncing ? 'Syncing...' : `Sync Pending Intakes (${queuedJobs.length})`}
+            </button>
+          )}
+          <span className="text-sm font-semibold text-gray-600 bg-gray-100 px-2.5 py-1 rounded">
+            Auto-timestamped
+          </span>
+        </div>
       </div>
 
       <div>
@@ -447,7 +744,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         </div>
 
         <EmailLookupInput
-          directory={directory}
+          directory={localDirectory}
           onSelect={(person) => {
             if (!recipient.trim()) setRecipient(person.name);
             setRecipientEmail(person.email);
@@ -611,7 +908,11 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         disabled={loading}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
-        {loading ? 'Saving Package...' : 'Log Package'}
+        {loading
+          ? 'Saving Package...'
+          : isOnline
+            ? 'Log Package'
+            : 'Save Package Offline (Queue for Sync)'}
       </button>
     </form>
   );

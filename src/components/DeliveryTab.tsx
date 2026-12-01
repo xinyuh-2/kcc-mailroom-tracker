@@ -9,6 +9,48 @@ import { saveToDirectory } from '@/lib/directory';
 
 const POSITIONS = ['Student Assistant', 'Faculty', 'Staff', 'Administration', 'Vendor', 'Academics', 'Other'];
 const MAX_DELIVERY_PHOTOS = 4;
+const PENDING_DELIVERIES_KEY = 'mailroom_pending_deliveries_v1';
+const CACHED_PACKAGES_KEY = 'mailroom_cached_packages_v1';
+const CACHED_DIRECTORY_KEY = 'mailroom_cached_directory_v1';
+
+interface QueuedDeliveryJob {
+  id: string;
+  createdAt: string;
+  deliveredIso: string;
+  packageIds: string[];
+  recipientName: string;
+  pickedUpBy: string | null;
+  recipientEmail: string;
+  recipientPosition: string | null;
+  deliveredBy: string;
+  notes: string | null;
+  signatureDataUrl: string | null;
+  photoDataUrls: string[];
+  emailPayload: {
+    type: 'delivery';
+    recipient_email: string;
+    recipient_name: string;
+    signed_by: string | null;
+    recipient_position: string | null;
+    notes: string | null;
+    timestamp: string;
+    packages: {
+      tracking_number: string;
+      carrier: string;
+      building: string;
+      room_number?: string | null;
+      notes?: string | null;
+      photo_url?: string | null;
+    }[];
+  } | null;
+  directoryEntry?: {
+    name: string;
+    email: string;
+    building?: string;
+    room_number?: string | null;
+    position?: string;
+  };
+}
 
 interface Props {
   packages: PackageItem[];
@@ -16,8 +58,47 @@ interface Props {
   onSaved: () => Promise<void> | void;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+function readQueuedDeliveries(): QueuedDeliveryJob[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PENDING_DELIVERIES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeQueuedDeliveries(jobs: QueuedDeliveryJob[]) {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(PENDING_DELIVERIES_KEY, JSON.stringify(jobs));
+}
+
 export default function DeliveryTab({ packages, directory, onSaved }: Props) {
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof window !== 'undefined' ? window.navigator.onLine : true
+  );
+  const [queuedJobs, setQueuedJobs] = useState<QueuedDeliveryJob[]>([]);
+
+  const [localPackages, setLocalPackages] = useState<PackageItem[]>(packages);
+  const [localDirectory, setLocalDirectory] = useState<DirectoryEntry[]>(directory);
+
   const [deliverySearch, setDeliverySearch] = useState('');
   const [deliveryRecipient, setDeliveryRecipient] = useState('');
   const [deliveryEmail, setDeliveryEmail] = useState('');
@@ -32,6 +113,58 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
   const [deliveryPhotoFiles, setDeliveryPhotoFiles] = useState<File[]>([]);
   const [deliveryPhotoPreviews, setDeliveryPhotoPreviews] = useState<string[]>([]);
   const deliveryPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const initialQueue = readQueuedDeliveries();
+    setQueuedJobs(initialQueue);
+
+    if (packages.length > 0) {
+      setLocalPackages(packages);
+      window.localStorage.setItem(CACHED_PACKAGES_KEY, JSON.stringify(packages));
+    } else {
+      const cachedPkgs = window.localStorage.getItem(CACHED_PACKAGES_KEY);
+      if (cachedPkgs) {
+        try {
+          setLocalPackages(JSON.parse(cachedPkgs));
+        } catch {
+          // ignore malformed cache
+        }
+      }
+    }
+
+    if (directory.length > 0) {
+      setLocalDirectory(directory);
+      window.localStorage.setItem(CACHED_DIRECTORY_KEY, JSON.stringify(directory));
+    } else {
+      const cachedDir = window.localStorage.getItem(CACHED_DIRECTORY_KEY);
+      if (cachedDir) {
+        try {
+          setLocalDirectory(JSON.parse(cachedDir));
+        } catch {
+          // ignore malformed cache
+        }
+      }
+    }
+  }, [packages, directory]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    function handleOnline() {
+      setIsOnline(true);
+      void syncQueuedDeliveries();
+    }
+    function handleOffline() {
+      setIsOnline(false);
+    }
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     function resizeCanvas() {
@@ -97,6 +230,113 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     syncPhotoPreviews(updated);
   }
 
+  async function syncQueuedDeliveries() {
+    if (typeof window !== 'undefined' && !window.navigator.onLine) return;
+    const currentQueue = readQueuedDeliveries();
+    if (currentQueue.length === 0) return;
+
+    setSyncing(true);
+    const remaining: QueuedDeliveryJob[] = [];
+
+    for (const job of currentQueue) {
+      try {
+        const uploadedPhotoUrls: string[] = [];
+
+        for (let i = 0; i < job.photoDataUrls.length; i++) {
+          const blob = await dataUrlToBlob(job.photoDataUrls[i]);
+          const fileName = `delivery-${Date.now()}-${i + 1}-${Math.random()
+            .toString(36)
+            .substring(2, 7)}.jpg`;
+          const { error: uploadError } = await supabase.storage
+            .from('package-photos')
+            .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
+
+          if (uploadError) throw uploadError;
+
+          const { data: publicURLData } = supabase.storage
+            .from('package-photos')
+            .getPublicUrl(fileName);
+
+          uploadedPhotoUrls.push(publicURLData.publicUrl);
+        }
+
+        const { data: deliveryData, error: deliveryError } = await supabase
+          .from('deliveries')
+          .insert([
+            {
+              recipient_name: job.recipientName,
+              picked_up_by: job.pickedUpBy,
+              delivered_by: job.deliveredBy,
+              signature_url: job.signatureDataUrl,
+              photo_url: uploadedPhotoUrls[0] ?? null,
+              photo_urls: uploadedPhotoUrls,
+              notes: job.notes,
+            },
+          ])
+          .select()
+          .single();
+
+        if (deliveryError) throw deliveryError;
+
+        const { error: updateError } = await supabase
+          .from('packages')
+          .update({
+            delivery_id: deliveryData.id,
+            recipient_email: job.recipientEmail,
+            recipient_position: job.recipientPosition,
+            delivered_by: job.deliveredBy,
+            picked_up_by: job.pickedUpBy,
+            delivered_at: job.deliveredIso,
+            delivery_notes: job.notes,
+            status: 'Delivered',
+          })
+          .in('id', job.packageIds);
+
+        if (updateError) throw updateError;
+
+        if (job.directoryEntry) {
+          await saveToDirectory(job.directoryEntry);
+        }
+
+        if (job.emailPayload) {
+          try {
+            await fetch('/api/send-email', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(job.emailPayload),
+            });
+          } catch (emailErr) {
+            console.error('Failed to send queued pickup confirmation email:', emailErr);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to sync queued delivery, keeping in queue:', err);
+        remaining.push(job);
+      }
+    }
+
+    writeQueuedDeliveries(remaining);
+    setQueuedJobs(remaining);
+    setSyncing(false);
+
+    if (remaining.length < currentQueue.length) {
+      await onSaved();
+    }
+  }
+
+  function resetForm() {
+    setDeliveryPhotoFiles([]);
+    setDeliveryPhotoPreviews([]);
+    if (deliveryPhotoInputRef.current) deliveryPhotoInputRef.current.value = '';
+    setSelectedPackageIds([]);
+    setDeliveryRecipient('');
+    setDeliveryEmail('');
+    setDeliveryPosition('');
+    setDeliveryNotes('');
+    setDeliverySearch('');
+    signaturePadRef.current?.clear();
+  }
+
   async function handleDeliveryCheckout(e: React.FormEvent) {
     e.preventDefault();
     if (selectedPackageIds.length === 0) {
@@ -108,21 +348,105 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     const hasSignature = signaturePadRef.current && !signaturePadRef.current.isEmpty();
     const signatureDataUrl = hasSignature ? (signaturePadRef.current?.toDataURL() ?? null) : null;
     const deliveredIso = new Date().toISOString();
-    const selectedList = packages.filter((p) => selectedPackageIds.includes(p.id));
+    const selectedList = localPackages.filter((p) => selectedPackageIds.includes(p.id));
     const resolvedRecipientName =
       deliveryRecipient.trim() || selectedList[0]?.recipient_name || 'Unspecified Recipient';
     const resolvedPickedUpBy = deliveryRecipient.trim() || null;
     const resolvedPosition = deliveryPosition.trim() || null;
     const resolvedNotes = deliveryNotes.trim() || null;
 
-    const uploadedPhotoUrls: string[] = [];
-    for (let i = 0; i < deliveryPhotoFiles.length; i++) {
-      const file = deliveryPhotoFiles[i];
+    const compressedPhotos: { blob: Blob; dataUrl: string }[] = [];
+    for (const file of deliveryPhotoFiles) {
       const compressedBlob = await compressImage(file);
+      const dataUrl = await blobToDataUrl(compressedBlob);
+      compressedPhotos.push({ blob: compressedBlob, dataUrl });
+    }
+
+    const offlineNow =
+      (typeof window !== 'undefined' && !window.navigator.onLine) || !isOnline;
+
+    if (offlineNow) {
+      const job: QueuedDeliveryJob = {
+        id: `del-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date().toISOString(),
+        deliveredIso,
+        packageIds: [...selectedPackageIds],
+        recipientName: resolvedRecipientName,
+        pickedUpBy: resolvedPickedUpBy,
+        recipientEmail: deliveryEmail,
+        recipientPosition: resolvedPosition,
+        deliveredBy,
+        notes: resolvedNotes,
+        signatureDataUrl,
+        photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
+        emailPayload: deliveryEmail.trim()
+          ? {
+              type: 'delivery',
+              recipient_email: deliveryEmail,
+              recipient_name: selectedList[0]?.recipient_name || resolvedRecipientName,
+              signed_by: deliveryRecipient.trim() || null,
+              recipient_position: resolvedPosition,
+              notes: resolvedNotes,
+              timestamp: deliveredIso,
+              packages: selectedList.map((p) => ({
+                tracking_number: p.tracking_number,
+                carrier: `${p.carrier || ''} ${p.carrier_type ? `(${p.carrier_type})` : ''}`.trim(),
+                building: p.building,
+                room_number: p.room_number,
+                notes: p.notes,
+                photo_url: p.photo_url,
+              })),
+            }
+          : null,
+        directoryEntry:
+          deliveryEmail.trim() && deliveryRecipient.trim()
+            ? {
+                name: deliveryRecipient.trim(),
+                email: deliveryEmail,
+                building: selectedList[0]?.building,
+                room_number: selectedList[0]?.room_number,
+                position: resolvedPosition ?? undefined,
+              }
+            : undefined,
+      };
+
+      const nextQueue = [...readQueuedDeliveries(), job];
+      writeQueuedDeliveries(nextQueue);
+      setQueuedJobs(nextQueue);
+
+      const updatedLocalPkgs = localPackages.map((pkg) =>
+        selectedPackageIds.includes(pkg.id)
+          ? {
+              ...pkg,
+              status: 'Delivered' as const,
+              delivered_at: deliveredIso,
+              delivered_by: deliveredBy,
+              picked_up_by: resolvedPickedUpBy,
+              delivery_notes: resolvedNotes,
+              signature_url: signatureDataUrl ?? pkg.signature_url ?? null,
+            }
+          : pkg
+      );
+      setLocalPackages(updatedLocalPkgs);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(CACHED_PACKAGES_KEY, JSON.stringify(updatedLocalPkgs));
+      }
+
+      setLoading(false);
+      resetForm();
+      alert(
+        'Offline: Delivery, photos, and signature saved locally. They will upload and sync to Supabase automatically when back online.'
+      );
+      return;
+    }
+
+    const uploadedPhotoUrls: string[] = [];
+    for (let i = 0; i < compressedPhotos.length; i++) {
+      const { blob } = compressedPhotos[i];
       const fileName = `delivery-${Date.now()}-${i + 1}-${Math.random().toString(36).substring(2, 7)}.jpg`;
       const { error: uploadError } = await supabase.storage
         .from('package-photos')
-        .upload(fileName, compressedBlob, { contentType: 'image/jpeg' });
+        .upload(fileName, blob, { contentType: 'image/jpeg' });
 
       if (uploadError) {
         alert('Delivery photo upload error: ' + uploadError.message);
@@ -158,10 +482,6 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
       setLoading(false);
       return;
     }
-
-    setDeliveryPhotoFiles([]);
-    setDeliveryPhotoPreviews([]);
-    if (deliveryPhotoInputRef.current) deliveryPhotoInputRef.current.value = '';
 
     const { error: updateError } = await supabase
       .from('packages')
@@ -231,17 +551,11 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         ? 'Batch delivery saved and email confirmation sent!'
         : 'Batch delivery saved successfully!'
     );
-    setSelectedPackageIds([]);
-    setDeliveryRecipient('');
-    setDeliveryEmail('');
-    setDeliveryPosition('');
-    setDeliveryNotes('');
-    setDeliverySearch('');
-    signaturePadRef.current?.clear();
+    resetForm();
     await onSaved();
   }
 
-  const pendingPackages = packages.filter((p) => {
+  const pendingPackages = localPackages.filter((p) => {
     if (p.status !== 'Pending') return false;
     const q = deliverySearch.toLowerCase();
     return (
@@ -253,11 +567,37 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
   return (
     <form onSubmit={handleDeliveryCheckout} className="space-y-6 bg-white p-7 rounded-xl shadow-lg border border-gray-200">
-      <h2 className="text-xl font-extrabold text-gray-900 border-b pb-3">Batch Pickup &amp; Signature</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-xl font-extrabold text-gray-900">Batch Pickup &amp; Signature</h2>
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${
+              isOnline
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-amber-100 text-amber-900'
+            }`}
+          >
+            {isOnline ? 'Online' : 'Offline Mode (Saving Locally)'}
+          </span>
+        </div>
+
+        {queuedJobs.length > 0 && (
+          <button
+            type="button"
+            disabled={!isOnline || syncing}
+            onClick={() => void syncQueuedDeliveries()}
+            className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
+          >
+            {syncing
+              ? 'Syncing...'
+              : `Sync Pending Deliveries (${queuedJobs.length})`}
+          </button>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <EmailLookupInput
-          directory={directory}
+          directory={localDirectory}
           onSelect={(person) => {
             if (!deliveryRecipient.trim()) setDeliveryRecipient(person.name);
             setDeliveryEmail(person.email);
@@ -471,7 +811,11 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         disabled={loading}
         className="w-full bg-green-700 hover:bg-green-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
-        {loading ? 'Processing...' : 'Complete Batch Delivery & Send Receipt'}
+        {loading
+          ? 'Processing...'
+          : isOnline
+            ? 'Complete Batch Delivery & Send Receipt'
+            : 'Save Delivery Offline (Queue for Sync)'}
       </button>
     </form>
   );
