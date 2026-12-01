@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { createWorker } from 'tesseract.js';
-import { supabase } from '@/lib/supabaseClient';
+import { supabase } from '@/lib/supabase';
 import { PackageItem } from '@/types/mailroom';
 import { formatDateTime } from '@/lib/media';
 
