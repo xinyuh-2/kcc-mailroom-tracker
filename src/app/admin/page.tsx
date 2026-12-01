@@ -115,6 +115,15 @@ export default function AdminDashboardPage() {
     }
   }
 
+  function escapeHtml(val: unknown): string {
+    const str = val == null ? '' : String(val);
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   async function loadAllData() {
     setLoading(true);
     const [pkgRes, delRes, dirRes] = await Promise.all([
@@ -330,6 +339,25 @@ export default function AdminDashboardPage() {
     return data?.signedUrl || urlOrPath;
   }
 
+  async function resolveSignatureSource(rawSig: string): Promise<string> {
+    if (!rawSig || !rawSig.trim()) return '';
+    const trimmed = rawSig.trim();
+    if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
+      return trimmed;
+    }
+    if (
+      trimmed.startsWith('http') ||
+      trimmed.includes('/package-photos/') ||
+      !trimmed.includes(' ')
+    ) {
+      const signed = await resolveSignedUrl(trimmed);
+      return signed.startsWith('http') || signed.startsWith('data:image/')
+        ? signed
+        : `data:image/png;base64,${trimmed}`;
+    }
+    return `data:image/png;base64,${trimmed}`;
+  }
+
   async function openPackageMedia(pkg: AdminPackageRow) {
     const rec = pkg as AdminPackageRow & Record<string, unknown>;
 
@@ -349,33 +377,14 @@ export default function AdminDashboardPage() {
     ]);
 
     const rawSig = extractSignatureRaw(rec);
-
-    let signatureUrl: string | null = null;
-    if (rawSig && rawSig.trim()) {
-      const trimmed = rawSig.trim();
-      if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
-        signatureUrl = trimmed;
-      } else if (
-        trimmed.startsWith('http') ||
-        trimmed.includes('/package-photos/') ||
-        !trimmed.includes(' ')
-      ) {
-        const resolved = await resolveSignedUrl(trimmed);
-        signatureUrl =
-          resolved.startsWith('http') || resolved.startsWith('data:image/')
-            ? resolved
-            : `data:image/png;base64,${trimmed}`;
-      } else {
-        signatureUrl = `data:image/png;base64,${trimmed}`;
-      }
-    }
+    const resolvedSig = await resolveSignatureSource(rawSig);
 
     setMediaModal({
       title: `Package #${pkg.tracking_number}`,
       subtitle: `${pkg.recipient_name || 'Unknown'} • ${pkg.building || ''} ${pkg.room_number || ''}`,
       arrivalImageUrls: arrivalImageUrls.filter(Boolean),
       deliveryImageUrls: deliveryImageUrls.filter(Boolean),
-      signatureUrl,
+      signatureUrl: resolvedSig || null,
     });
   }
 
@@ -525,26 +534,7 @@ export default function AdminDashboardPage() {
 
         const resolvedArrival = await Promise.all(rawArrival.map(resolveSignedUrl));
         const resolvedDelivery = await Promise.all(rawDelivery.map(resolveSignedUrl));
-
-        let resolvedSig = '';
-        if (rawSig && rawSig.trim()) {
-          const trimmed = rawSig.trim();
-          if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
-            resolvedSig = trimmed;
-          } else if (
-            trimmed.startsWith('http') ||
-            trimmed.includes('/package-photos/') ||
-            !trimmed.includes(' ')
-          ) {
-            const signed = await resolveSignedUrl(trimmed);
-            resolvedSig =
-              signed.startsWith('http') || signed.startsWith('data:image/')
-                ? signed
-                : `data:image/png;base64,${trimmed}`;
-          } else {
-            resolvedSig = `data:image/png;base64,${trimmed}`;
-          }
-        }
+        const resolvedSig = await resolveSignatureSource(rawSig);
 
         const arrivalNames = resolvedArrival.map((u, idx) => {
           const ext = guessExtensionFromUrlOrMime(u);
@@ -634,6 +624,139 @@ export default function AdminDashboardPage() {
       await triggerSingleFileDownload(item.url, item.filename);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+  }
+
+  async function exportToPdf(rows: AdminPackageRow[], reportTitle = 'Mailroom Report') {
+    const printWindow = window.open('', '_blank', 'width=1024,height=800');
+    if (!printWindow) {
+      alert('Pop-up blocked. Allow pop-ups for this site to export a PDF.');
+      return;
+    }
+
+    printWindow.document.write(
+      '<html><head><title>Generating PDF...</title></head><body style="font-family:sans-serif;padding:24px;">Preparing mailroom PDF report with photos and signatures...</body></html>'
+    );
+
+    const cardsHtml = await Promise.all(
+      rows.map(async (p) => {
+        const rec = p as AdminPackageRow & Record<string, unknown>;
+        const rawArrival = Array.from(
+          new Set([...normalizeList(rec.photo_urls), ...normalizeList(p.photo_url)])
+        );
+        const rawDelivery = Array.from(
+          new Set([
+            ...normalizeList(rec.delivery_photo_urls),
+            ...normalizeList(p.delivery_photo_url),
+          ])
+        );
+        const rawSig = extractSignatureRaw(rec);
+
+        const [arrivalUrls, deliveryUrls, sigUrl] = await Promise.all([
+          Promise.all(rawArrival.map(resolveSignedUrl)),
+          Promise.all(rawDelivery.map(resolveSignedUrl)),
+          resolveSignatureSource(rawSig),
+        ]);
+
+        const arrivalImgs = arrivalUrls
+          .filter(Boolean)
+          .map(
+            (u, i) =>
+              `<img src="${escapeHtml(u)}" alt="Arrival ${i + 1}" class="thumb" />`
+          )
+          .join('');
+
+        const deliveryImgs = deliveryUrls
+          .filter(Boolean)
+          .map(
+            (u, i) =>
+              `<img src="${escapeHtml(u)}" alt="Delivery ${i + 1}" class="thumb" />`
+          )
+          .join('');
+
+        const sigImg = sigUrl
+          ? `<img src="${escapeHtml(sigUrl)}" alt="Signature" class="sig" />`
+          : '<span class="muted">No signature</span>';
+
+        return `
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <strong>Tracking #${escapeHtml(p.tracking_number)}</strong>
+                <span class="badge">${escapeHtml(p.status || 'Pending')}</span>
+              </div>
+              <div class="muted">${escapeHtml(p.carrier || '')} ${p.carrier_type ? `(${escapeHtml(p.carrier_type)})` : ''}</div>
+            </div>
+            <div class="meta">
+              <div><strong>Recipient:</strong> ${escapeHtml(p.recipient_name)} (${escapeHtml(p.recipient_email || 'No email')})</div>
+              <div><strong>Location:</strong> ${escapeHtml(p.building || '')} ${p.room_number ? `Rm ${escapeHtml(p.room_number)}` : ''}</div>
+              <div><strong>Received:</strong> ${escapeHtml(formatDateTime(p.received_at))} (${escapeHtml(p.received_by || '—')})</div>
+              <div><strong>Delivered:</strong> ${p.status === 'Delivered' ? `${escapeHtml(formatDateTime(p.delivered_at))} (${escapeHtml(p.delivered_by || '—')})` : '—'}</div>
+            </div>
+            ${p.notes ? `<div class="note"><strong>Public Note:</strong> ${escapeHtml(p.notes)}</div>` : ''}
+            ${p.manager_notes ? `<div class="mgr-note"><strong>Manager-Only Comment:</strong> ${escapeHtml(p.manager_notes)}</div>` : ''}
+            <div class="media-grid">
+              <div>
+                <div class="media-title">Arrival Photos (${arrivalUrls.filter(Boolean).length})</div>
+                <div class="thumbs">${arrivalImgs || '<span class="muted">None</span>'}</div>
+              </div>
+              <div>
+                <div class="media-title">Delivery Photos (${deliveryUrls.filter(Boolean).length})</div>
+                <div class="thumbs">${deliveryImgs || '<span class="muted">None</span>'}</div>
+              </div>
+              <div>
+                <div class="media-title">Signature</div>
+                <div class="thumbs">${sigImg}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+    );
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(reportTitle)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #111827; margin: 24px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { font-size: 12px; color: #4b5563; margin-bottom: 18px; }
+    .card { border: 1px solid #d1d5db; border-radius: 10px; padding: 14px; margin-bottom: 16px; page-break-inside: avoid; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; margin-bottom: 10px; }
+    .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #e5e7eb; margin-left: 8px; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 12px; margin-bottom: 8px; }
+    .note { font-size: 12px; background: #fffbeb; border: 1px solid #fde68a; padding: 6px 10px; border-radius: 6px; margin-bottom: 6px; }
+    .mgr-note { font-size: 12px; background: #f5f3ff; border: 1px solid #ddd6fe; padding: 6px 10px; border-radius: 6px; margin-bottom: 10px; }
+    .media-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; }
+    .media-title { font-size: 11px; font-weight: 700; margin-bottom: 6px; color: #374151; }
+    .thumbs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 60px; }
+    .thumb { width: 110px; height: 90px; object-fit: contain; border: 1px solid #e5e7eb; border-radius: 6px; background: #f9fafb; }
+    .sig { max-width: 160px; max-height: 80px; object-fit: contain; border: 1px dashed #9ca3af; border-radius: 6px; padding: 4px; background: #fff; }
+    .muted { color: #6b7280; font-size: 12px; }
+    @media print {
+      body { margin: 12px; }
+      button { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(reportTitle)}</h1>
+  <div class="sub">Generated ${escapeHtml(new Date().toLocaleString())} • ${rows.length} record(s)</div>
+  ${cardsHtml.join('')}
+  <script>
+    window.onload = function () {
+      setTimeout(function () {
+        window.print();
+      }, 500);
+    };
+  </script>
+</body>
+</html>`;
+
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
   }
 
   if (!unlocked) {
@@ -727,6 +850,13 @@ export default function AdminDashboardPage() {
             >
               Export Filtered CSV ({filteredPackages.length})
             </button>
+            <button
+              type="button"
+              onClick={() => void exportToPdf(filteredPackages, 'Mailroom Filtered Report')}
+              className="px-4 py-2.5 rounded-lg font-bold text-sm bg-indigo-700 hover:bg-indigo-800 text-white"
+            >
+              Export PDF ({filteredPackages.length})
+            </button>
           </div>
         </div>
 
@@ -806,6 +936,15 @@ export default function AdminDashboardPage() {
                     className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
                   >
                     Export Selected CSV ({selectedPackages.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void exportToPdf(selectedPackages, 'Mailroom Selected Packages')
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs"
+                  >
+                    Export Selected PDF ({selectedPackages.length})
                   </button>
                   <button
                     type="button"
