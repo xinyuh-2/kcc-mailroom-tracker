@@ -10,38 +10,136 @@ import DeliveryTab from '@/components/DeliveryTab';
 // Optional simple passcode gate (set NEXT_PUBLIC_ADMIN_PIN in .env.local, defaults to 8080)
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '8080';
 
+type MediaModalState = {
+  title: string;
+  subtitle: string;
+  arrivalImageUrls: string[];
+  deliveryImageUrls: string[];
+  signatureUrl: string | null;
+};
+
+type AdminPackageRow = PackageItem & {
+  manager_notes?: string | null;
+  picked_up_by?: string | null;
+};
+
 export default function AdminDashboardPage() {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
 
   const [activeView, setActiveView] = useState<'records' | 'intake' | 'delivery'>('records');
-  const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [packages, setPackages] = useState<AdminPackageRow[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Pending' | 'Delivered'>('All');
 
+  // Multi-select state (stores package IDs as strings)
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingBulk, setDeletingBulk] = useState(false);
+  const [updatingBulkStatus, setUpdatingBulkStatus] = useState(false);
+  const [updatingRowId, setUpdatingRowId] = useState<string | null>(null);
+
   // Edit modal state
-  const [editingPkg, setEditingPkg] = useState<PackageItem | null>(null);
+  const [editingPkg, setEditingPkg] = useState<AdminPackageRow | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Media preview modal state
-  const [mediaModal, setMediaModal] = useState<{
-    title: string;
-    subtitle: string;
-    imageUrls: string[];
-    signatureUrl: string | null;
-  } | null>(null);
+  // Media preview modal state with 3 separate sections
+  const [mediaModal, setMediaModal] = useState<MediaModalState | null>(null);
+
+  function normalizeList(val: unknown): string[] {
+    if (Array.isArray(val)) {
+      return val.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      );
+    }
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return [val.trim()];
+    }
+    return [];
+  }
+
+  function extractSignatureRaw(pkg: Record<string, unknown>): string {
+    return (
+      (typeof pkg.signature_url === 'string' && pkg.signature_url) ||
+      (typeof pkg.recipient_signature === 'string' && pkg.recipient_signature) ||
+      (typeof pkg.signature === 'string' && pkg.signature) ||
+      (typeof pkg.signature_data === 'string' && pkg.signature_data) ||
+      ''
+    );
+  }
 
   async function loadAllData() {
     setLoading(true);
-    const [pkgRes, dirRes] = await Promise.all([
+    const [pkgRes, delRes, dirRes] = await Promise.all([
       supabase.from('packages').select('*').order('received_at', { ascending: false }),
+      supabase.from('deliveries').select('id, signature_url, photo_url, photo_urls'),
       supabase.from('directory').select('*').order('name', { ascending: true }),
     ]);
 
-    if (pkgRes.data) setPackages(pkgRes.data as PackageItem[]);
+    const deliveryById = new Map<
+      string,
+      {
+        signature_url: string | null;
+        photo_url: string | null;
+        photo_urls: string[];
+      }
+    >();
+
+    for (const del of delRes.data || []) {
+      if (del.id) {
+        const delUrls =
+          Array.isArray(del.photo_urls) && del.photo_urls.length > 0
+            ? del.photo_urls
+            : del.photo_url
+              ? [del.photo_url]
+              : [];
+
+        deliveryById.set(del.id, {
+          signature_url: del.signature_url ?? null,
+          photo_url: delUrls[0] ?? del.photo_url ?? null,
+          photo_urls: delUrls,
+        });
+      }
+    }
+
+    const mergedPackages: AdminPackageRow[] = (pkgRes.data || []).map((pkg: any) => {
+      const linkedDelivery = pkg.delivery_id ? deliveryById.get(pkg.delivery_id) : undefined;
+
+      const intakeUrls =
+        Array.isArray(pkg.photo_urls) && pkg.photo_urls.length > 0
+          ? pkg.photo_urls
+          : pkg.photo_url
+            ? [pkg.photo_url]
+            : [];
+
+      const deliveryUrls =
+        Array.isArray(pkg.delivery_photo_urls) && pkg.delivery_photo_urls.length > 0
+          ? pkg.delivery_photo_urls
+          : linkedDelivery?.photo_urls?.length
+            ? linkedDelivery.photo_urls
+            : pkg.delivery_photo_url
+              ? [pkg.delivery_photo_url]
+              : linkedDelivery?.photo_url
+                ? [linkedDelivery.photo_url]
+                : [];
+
+      return {
+        ...pkg,
+        photo_url: intakeUrls[0] ?? pkg.photo_url ?? null,
+        photo_urls: intakeUrls,
+        signature_url: pkg.signature_url || linkedDelivery?.signature_url || null,
+        delivery_photo_url: deliveryUrls[0] ?? linkedDelivery?.photo_url ?? null,
+        delivery_photo_urls: deliveryUrls,
+        manager_notes: pkg.manager_notes ?? '',
+      };
+    });
+
+    setPackages(mergedPackages);
+    setSelectedIds((prev) =>
+      prev.filter((id) => mergedPackages.some((p) => String(p.id) === id))
+    );
     if (dirRes.data) setDirectory(dirRes.data as DirectoryEntry[]);
     setLoading(false);
   }
@@ -57,8 +155,8 @@ export default function AdminDashboardPage() {
     return packages.filter((p) => {
       const matchesStatus = statusFilter === 'All' || p.status === statusFilter;
       if (!q) return matchesStatus;
-      const rec = p as PackageItem & Record<string, unknown>;
-      const pickedUpBy = typeof rec.picked_up_by === 'string' ? rec.picked_up_by : '';
+      const pickedUpBy = typeof p.picked_up_by === 'string' ? p.picked_up_by : '';
+      const managerComment = typeof p.manager_notes === 'string' ? p.manager_notes : '';
       const matchesSearch =
         p.tracking_number?.toLowerCase().includes(q) ||
         p.recipient_name?.toLowerCase().includes(q) ||
@@ -68,12 +166,106 @@ export default function AdminDashboardPage() {
         p.carrier?.toLowerCase().includes(q) ||
         p.received_by?.toLowerCase().includes(q) ||
         p.delivered_by?.toLowerCase().includes(q) ||
-        pickedUpBy.toLowerCase().includes(q);
+        pickedUpBy.toLowerCase().includes(q) ||
+        managerComment.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
   }, [packages, search, statusFilter]);
 
+  const filteredIds = useMemo(
+    () => filteredPackages.map((p) => String(p.id)),
+    [filteredPackages]
+  );
+
+  const allFilteredSelected =
+    filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id));
+
+  const selectedPackages = useMemo(
+    () => packages.filter((p) => selectedIds.includes(String(p.id))),
+    [packages, selectedIds]
+  );
+
+  function toggleRowSelection(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  }
+
+  async function handleQuickStatusChange(
+    pkg: AdminPackageRow,
+    nextStatus: 'Pending' | 'Delivered'
+  ) {
+    if (pkg.status === nextStatus) return;
+    const rowId = String(pkg.id);
+    setUpdatingRowId(rowId);
+
+    const payload: Record<string, unknown> = {
+      status: nextStatus,
+      delivered_at:
+        nextStatus === 'Delivered' ? pkg.delivered_at || new Date().toISOString() : null,
+    };
+
+    const { error, count } = await supabase
+      .from('packages')
+      .update(payload, { count: 'exact' })
+      .eq('id', pkg.id);
+
+    setUpdatingRowId(null);
+
+    if (error) {
+      alert('Failed to update status: ' + error.message);
+      return;
+    }
+    if (count === 0) {
+      alert(
+        'Status update did not affect any rows. Check your Supabase RLS UPDATE policy on the packages table.'
+      );
+      return;
+    }
+
+    await loadAllData();
+  }
+
+  async function handleBulkStatusUpdate(nextStatus: 'Pending' | 'Delivered') {
+    if (selectedIds.length === 0) return;
+
+    setUpdatingBulkStatus(true);
+    const payload: Record<string, unknown> = {
+      status: nextStatus,
+      delivered_at: nextStatus === 'Delivered' ? new Date().toISOString() : null,
+    };
+
+    const { error, count } = await supabase
+      .from('packages')
+      .update(payload, { count: 'exact' })
+      .in('id', selectedIds);
+
+    setUpdatingBulkStatus(false);
+
+    if (error) {
+      alert('Bulk status update failed: ' + error.message);
+      return;
+    }
+    if (count === 0) {
+      alert(
+        'No rows were updated. Check your Supabase RLS UPDATE policy on the packages table.'
+      );
+      return;
+    }
+
+    await loadAllData();
+  }
+
   async function resolveSignedUrl(urlOrPath: string): Promise<string> {
+    if (!urlOrPath) return '';
     if (urlOrPath.startsWith('data:') || urlOrPath.startsWith('blob:')) return urlOrPath;
     const marker = '/package-photos/';
     const idx = urlOrPath.indexOf(marker);
@@ -93,42 +285,51 @@ export default function AdminDashboardPage() {
     return data?.signedUrl || urlOrPath;
   }
 
-  async function openPackageMedia(pkg: PackageItem) {
-    const rec = pkg as PackageItem & Record<string, unknown>;
+  async function openPackageMedia(pkg: AdminPackageRow) {
+    const rec = pkg as AdminPackageRow & Record<string, unknown>;
 
-    const rawIntake = Array.isArray(rec.photo_urls)
-      ? (rec.photo_urls as string[])
-      : pkg.photo_url
-        ? [pkg.photo_url]
-        : [];
-    const rawDelivery = Array.isArray(rec.delivery_photo_urls)
-      ? (rec.delivery_photo_urls as string[])
-      : pkg.delivery_photo_url
-        ? [pkg.delivery_photo_url]
-        : [];
+    const rawArrival = Array.from(
+      new Set([...normalizeList(rec.photo_urls), ...normalizeList(pkg.photo_url)])
+    );
+    const rawDelivery = Array.from(
+      new Set([
+        ...normalizeList(rec.delivery_photo_urls),
+        ...normalizeList(pkg.delivery_photo_url),
+      ])
+    );
 
-    const combinedRaw = [...rawIntake, ...rawDelivery].filter(Boolean);
-    const resolvedImages = await Promise.all(combinedRaw.map(resolveSignedUrl));
+    const [arrivalImageUrls, deliveryImageUrls] = await Promise.all([
+      Promise.all(rawArrival.map(resolveSignedUrl)),
+      Promise.all(rawDelivery.map(resolveSignedUrl)),
+    ]);
 
-    const rawSig =
-      (rec.signature_url as string) ||
-      (rec.recipient_signature as string) ||
-      (rec.signature as string) ||
-      (rec.signature_data as string) ||
-      '';
+    const rawSig = extractSignatureRaw(rec);
 
     let signatureUrl: string | null = null;
-    if (rawSig.trim()) {
-      signatureUrl =
-        rawSig.startsWith('data:image/') || rawSig.startsWith('http')
-          ? rawSig
-          : `data:image/png;base64,${rawSig.trim()}`;
+    if (rawSig && rawSig.trim()) {
+      const trimmed = rawSig.trim();
+      if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
+        signatureUrl = trimmed;
+      } else if (
+        trimmed.startsWith('http') ||
+        trimmed.includes('/package-photos/') ||
+        !trimmed.includes(' ')
+      ) {
+        const resolved = await resolveSignedUrl(trimmed);
+        signatureUrl =
+          resolved.startsWith('http') || resolved.startsWith('data:image/')
+            ? resolved
+            : `data:image/png;base64,${trimmed}`;
+      } else {
+        signatureUrl = `data:image/png;base64,${trimmed}`;
+      }
     }
 
     setMediaModal({
       title: `Package #${pkg.tracking_number}`,
       subtitle: `${pkg.recipient_name || 'Unknown'} • ${pkg.building || ''} ${pkg.room_number || ''}`,
-      imageUrls: resolvedImages,
+      arrivalImageUrls: arrivalImageUrls.filter(Boolean),
+      deliveryImageUrls: deliveryImageUrls.filter(Boolean),
       signatureUrl,
     });
   }
@@ -138,7 +339,6 @@ export default function AdminDashboardPage() {
     if (!editingPkg) return;
     setSavingEdit(true);
 
-    const rec = editingPkg as PackageItem & Record<string, unknown>;
     const { error } = await supabase
       .from('packages')
       .update({
@@ -151,9 +351,14 @@ export default function AdminDashboardPage() {
         carrier_type: editingPkg.carrier_type,
         received_by: editingPkg.received_by,
         delivered_by: editingPkg.delivered_by || null,
-        picked_up_by: (rec.picked_up_by as string) || null,
+        picked_up_by: editingPkg.picked_up_by || null,
         status: editingPkg.status,
+        delivered_at:
+          editingPkg.status === 'Delivered'
+            ? editingPkg.delivered_at || new Date().toISOString()
+            : null,
         notes: editingPkg.notes,
+        manager_notes: editingPkg.manager_notes || null,
       })
       .eq('id', editingPkg.id);
 
@@ -167,21 +372,63 @@ export default function AdminDashboardPage() {
     await loadAllData();
   }
 
-  async function handleDeletePackage(pkg: PackageItem) {
+  async function handleDeletePackage(pkg: AdminPackageRow) {
     const confirmed = window.confirm(
       `Delete package ${pkg.tracking_number} for ${pkg.recipient_name}? This cannot be undone.`
     );
     if (!confirmed) return;
 
-    const { error } = await supabase.from('packages').delete().eq('id', pkg.id);
+    const { error, count } = await supabase
+      .from('packages')
+      .delete({ count: 'exact' })
+      .eq('id', pkg.id);
+
     if (error) {
       alert('Delete failed: ' + error.message);
       return;
     }
+    if (count === 0) {
+      alert(
+        'Delete did not remove any rows. Check your Supabase RLS DELETE policy on the packages table.'
+      );
+      return;
+    }
+
+    setSelectedIds((prev) => prev.filter((id) => id !== String(pkg.id)));
     await loadAllData();
   }
 
-  function exportToCsv(rows: PackageItem[]) {
+  async function handleBulkDelete() {
+    if (selectedIds.length === 0) return;
+
+    const confirmed = window.confirm(
+      `Delete ${selectedIds.length} selected package record(s)? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setDeletingBulk(true);
+    const { error, count } = await supabase
+      .from('packages')
+      .delete({ count: 'exact' })
+      .in('id', selectedIds);
+    setDeletingBulk(false);
+
+    if (error) {
+      alert('Bulk delete failed: ' + error.message);
+      return;
+    }
+    if (count === 0) {
+      alert(
+        'No rows were deleted. Check your Supabase RLS DELETE policy on the packages table.'
+      );
+      return;
+    }
+
+    setSelectedIds([]);
+    await loadAllData();
+  }
+
+  function exportToCsv(rows: AdminPackageRow[], filenamePrefix = 'mailroom-export') {
     const headers = [
       'Tracking Number',
       'Status',
@@ -196,10 +443,13 @@ export default function AdminDashboardPage() {
       'Delivered At',
       'Delivered By',
       'Picked Up By',
-      'Notes',
+      'Public Notes',
+      'Manager-Only Comment',
       'Has Signature',
-      'Intake Photo URL',
-      'Delivery Photo URL',
+      'Arrival Photo URLs',
+      'Delivery Photo URLs',
+      'Signature URL / Data',
+      'All Media & Signature URLs',
     ];
 
     const escapeCsv = (val: unknown) => {
@@ -210,10 +460,23 @@ export default function AdminDashboardPage() {
     const lines = [
       headers.join(','),
       ...rows.map((p) => {
-        const rec = p as PackageItem & Record<string, unknown>;
-        const hasSig = Boolean(
-          rec.signature_url || rec.recipient_signature || rec.signature || rec.signature_data
+        const rec = p as AdminPackageRow & Record<string, unknown>;
+        const arrivalUrls = Array.from(
+          new Set([...normalizeList(rec.photo_urls), ...normalizeList(p.photo_url)])
         );
+        const deliveryUrls = Array.from(
+          new Set([
+            ...normalizeList(rec.delivery_photo_urls),
+            ...normalizeList(p.delivery_photo_url),
+          ])
+        );
+        const sigValue = extractSignatureRaw(rec);
+        const allMedia = [
+          ...arrivalUrls.map((u) => `Arrival: ${u}`),
+          ...deliveryUrls.map((u) => `Delivery: ${u}`),
+          ...(sigValue ? [`Signature: ${sigValue}`] : []),
+        ];
+
         return [
           p.tracking_number,
           p.status,
@@ -227,11 +490,14 @@ export default function AdminDashboardPage() {
           p.received_by,
           p.delivered_at,
           p.delivered_by,
-          rec.picked_up_by,
+          p.picked_up_by,
           p.notes,
-          hasSig ? 'Yes' : 'No',
-          p.photo_url,
-          p.delivery_photo_url,
+          p.manager_notes,
+          sigValue ? 'Yes' : 'No',
+          arrivalUrls.join(' | '),
+          deliveryUrls.join(' | '),
+          sigValue,
+          allMedia.join(' | '),
         ]
           .map(escapeCsv)
           .join(',');
@@ -242,7 +508,7 @@ export default function AdminDashboardPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `mailroom-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -333,10 +599,10 @@ export default function AdminDashboardPage() {
             </button>
             <button
               type="button"
-              onClick={() => exportToCsv(filteredPackages)}
+              onClick={() => exportToCsv(filteredPackages, 'mailroom-filtered-export')}
               className="px-4 py-2.5 rounded-lg font-bold text-sm bg-emerald-700 hover:bg-emerald-800 text-white"
             >
-              Export CSV ({filteredPackages.length})
+              Export Filtered CSV ({filteredPackages.length})
             </button>
           </div>
         </div>
@@ -348,7 +614,7 @@ export default function AdminDashboardPage() {
 
         {/* Embedded Delivery Tab */}
         {activeView === 'delivery' && (
-         <DeliveryTab packages={packages} directory={directory} onSaved={loadAllData} />
+          <DeliveryTab packages={packages} directory={directory} onSaved={loadAllData} />
         )}
 
         {/* Master Editable Table */}
@@ -359,10 +625,10 @@ export default function AdminDashboardPage() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search tracking #, recipient, building, staff..."
+                placeholder="Search tracking #, recipient, building, manager note..."
                 className="flex-1 p-2.5 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
               />
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Pending' | 'Delivered')}
@@ -382,6 +648,63 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
+            {/* Bulk Selection Action Bar */}
+            {selectedPackages.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-blue-50 border border-blue-200">
+                <div className="text-sm font-extrabold text-blue-950">
+                  {selectedPackages.length} log(s) selected
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={updatingBulkStatus}
+                    onClick={() => void handleBulkStatusUpdate('Delivered')}
+                    className="px-3.5 py-2 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white font-bold text-xs"
+                  >
+                    {updatingBulkStatus
+                      ? 'Updating...'
+                      : `Mark Delivered (${selectedPackages.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingBulkStatus}
+                    onClick={() => void handleBulkStatusUpdate('Pending')}
+                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs"
+                  >
+                    {updatingBulkStatus
+                      ? 'Updating...'
+                      : `Mark Pending (${selectedPackages.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportToCsv(selectedPackages, 'mailroom-selected-export')
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
+                  >
+                    Export Selected CSV ({selectedPackages.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingBulk}
+                    onClick={() => void handleBulkDelete()}
+                    className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs"
+                  >
+                    {deletingBulk
+                      ? 'Deleting...'
+                      : `Delete Selected (${selectedPackages.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="px-3.5 py-2 rounded-lg bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold text-xs"
+                  >
+                    Clear Selection
+                  </button>
+                </div>
+              </div>
+            )}
+
             {loading ? (
               <p className="text-center py-8 font-bold text-gray-600">Loading mailroom records...</p>
             ) : (
@@ -389,6 +712,15 @@ export default function AdminDashboardPage() {
                 <table className="w-full text-sm text-left border-collapse">
                   <thead>
                     <tr className="border-b-2 border-gray-300 bg-gray-100 text-gray-900 font-extrabold">
+                      <th className="p-3 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all filtered logs"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                          className="h-4 w-4 rounded border-gray-400 cursor-pointer"
+                        />
+                      </th>
                       <th className="p-3">Tracking &amp; Carrier</th>
                       <th className="p-3">Recipient</th>
                       <th className="p-3">Location</th>
@@ -399,70 +731,103 @@ export default function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200 font-semibold text-gray-800">
-                    {filteredPackages.map((pkg) => (
-                      <tr key={pkg.id} className="hover:bg-gray-50">
-                        <td className="p-3">
-                          <div className="font-mono font-bold text-gray-900">{pkg.tracking_number}</div>
-                          <div className="text-xs text-gray-600">
-                            {pkg.carrier} {pkg.carrier_type ? `(${pkg.carrier_type})` : ''}
-                          </div>
-                          {pkg.notes && (
-                            <div className="text-xs font-bold text-amber-800 mt-0.5">Note: {pkg.notes}</div>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <div className="font-bold text-gray-900">{pkg.recipient_name}</div>
-                          <div className="text-xs text-gray-600">{pkg.recipient_email || 'No email'}</div>
-                        </td>
-                        <td className="p-3">
-                          {pkg.building} {pkg.room_number ? `Rm ${pkg.room_number}` : ''}
-                        </td>
-                        <td className="p-3 text-xs">
-                          <div>In: {formatDateTime(pkg.received_at)} ({pkg.received_by || '—'})</div>
-                          {pkg.status === 'Delivered' && (
-                            <div className="text-green-800 font-bold mt-0.5">
-                              Out: {formatDateTime(pkg.delivered_at)} ({pkg.delivered_by || '—'})
+                    {filteredPackages.map((pkg) => {
+                      const rowId = String(pkg.id);
+                      const isChecked = selectedIds.includes(rowId);
+                      const isRowUpdating = updatingRowId === rowId;
+
+                      return (
+                        <tr
+                          key={pkg.id}
+                          className={`hover:bg-gray-50 ${isChecked ? 'bg-blue-50/50' : ''}`}
+                        >
+                          <td className="p-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select package ${pkg.tracking_number}`}
+                              checked={isChecked}
+                              onChange={() => toggleRowSelection(rowId)}
+                              className="h-4 w-4 rounded border-gray-400 cursor-pointer"
+                            />
+                          </td>
+                          <td className="p-3">
+                            <div className="font-mono font-bold text-gray-900">{pkg.tracking_number}</div>
+                            <div className="text-xs text-gray-600">
+                              {pkg.carrier} {pkg.carrier_type ? `(${pkg.carrier_type})` : ''}
                             </div>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <span
-                            className={`px-2.5 py-1 text-xs rounded-full font-extrabold uppercase ${
-                              pkg.status === 'Pending'
-                                ? 'bg-amber-200 text-amber-900'
-                                : 'bg-green-200 text-green-900'
-                            }`}
-                          >
-                            {pkg.status}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <button
-                            type="button"
-                            onClick={() => void openPackageMedia(pkg)}
-                            className="text-blue-700 hover:text-blue-900 font-bold underline"
-                          >
-                            View Media
-                          </button>
-                        </td>
-                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => setEditingPkg({ ...pkg })}
-                            className="px-3 py-1.5 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold text-xs"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeletePackage(pkg)}
-                            className="px-3 py-1.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-900 font-bold text-xs"
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            {pkg.notes && (
+                              <div className="text-xs font-bold text-amber-800 mt-0.5">Note: {pkg.notes}</div>
+                            )}
+                            {pkg.manager_notes && (
+                              <div className="text-xs font-bold text-purple-900 bg-purple-50 border border-purple-200 rounded px-2 py-1 mt-1">
+                                Manager Only: {pkg.manager_notes}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <div className="font-bold text-gray-900">{pkg.recipient_name}</div>
+                            <div className="text-xs text-gray-600">{pkg.recipient_email || 'No email'}</div>
+                          </td>
+                          <td className="p-3">
+                            {pkg.building} {pkg.room_number ? `Rm ${pkg.room_number}` : ''}
+                          </td>
+                          <td className="p-3 text-xs">
+                            <div>In: {formatDateTime(pkg.received_at)} ({pkg.received_by || '—'})</div>
+                            {pkg.status === 'Delivered' && (
+                              <div className="text-green-800 font-bold mt-0.5">
+                                Out: {formatDateTime(pkg.delivered_at)} ({pkg.delivered_by || '—'})
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <select
+                              aria-label={`Status for package ${pkg.tracking_number}`}
+                              disabled={isRowUpdating}
+                              value={pkg.status || 'Pending'}
+                              onChange={(e) =>
+                                void handleQuickStatusChange(
+                                  pkg,
+                                  e.target.value as 'Pending' | 'Delivered'
+                                )
+                              }
+                              className={`px-2.5 py-1 text-xs rounded-full font-extrabold uppercase border cursor-pointer disabled:opacity-50 ${
+                                pkg.status === 'Pending'
+                                  ? 'bg-amber-200 text-amber-900 border-amber-300'
+                                  : 'bg-green-200 text-green-900 border-green-300'
+                              }`}
+                            >
+                              <option value="Pending">Pending</option>
+                              <option value="Delivered">Delivered</option>
+                            </select>
+                          </td>
+                          <td className="p-3">
+                            <button
+                              type="button"
+                              onClick={() => void openPackageMedia(pkg)}
+                              className="text-blue-700 hover:text-blue-900 font-bold underline"
+                            >
+                              View Media
+                            </button>
+                          </td>
+                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setEditingPkg({ ...pkg })}
+                              className="px-3 py-1.5 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold text-xs"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePackage(pkg)}
+                              className="px-3 py-1.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-900 font-bold text-xs"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -572,12 +937,27 @@ export default function AdminDashboardPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Notes</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Public / Staff Notes (visible in main tracker UI)
+                </label>
                 <textarea
                   rows={2}
                   value={editingPkg.notes || ''}
                   onChange={(e) => setEditingPkg({ ...editingPkg, notes: e.target.value })}
                   className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-purple-900 mb-1">
+                  Manager-Only Comment (hidden from regular user/staff views)
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingPkg.manager_notes || ''}
+                  onChange={(e) => setEditingPkg({ ...editingPkg, manager_notes: e.target.value })}
+                  placeholder="Internal manager note..."
+                  className="w-full p-2.5 border-2 border-purple-300 rounded-lg font-semibold text-sm bg-purple-50/40"
                 />
               </div>
 
@@ -601,7 +981,7 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Photos & Signature Preview Modal */}
+        {/* 3-Section Media Preview Modal: Arrival Pictures, Delivery Pictures, Signature */}
         {mediaModal && (
           <div
             className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
@@ -609,9 +989,9 @@ export default function AdminDashboardPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl border border-gray-200 space-y-5 max-h-[90vh] overflow-y-auto"
+              className="bg-white rounded-2xl max-w-5xl w-full p-6 shadow-2xl border border-gray-200 space-y-6 max-h-[90vh] overflow-y-auto"
             >
-              <div className="flex justify-between items-start">
+              <div className="flex justify-between items-start border-b pb-3">
                 <div>
                   <h3 className="text-lg font-extrabold text-gray-900">{mediaModal.title}</h3>
                   <p className="text-sm font-semibold text-gray-600">{mediaModal.subtitle}</p>
@@ -619,52 +999,105 @@ export default function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setMediaModal(null)}
-                  className="px-3 py-1.5 rounded-lg bg-gray-100 font-bold text-sm"
+                  className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold text-sm"
                 >
                   Close
                 </button>
               </div>
 
-              <div>
-                <h4 className="text-sm font-extrabold text-gray-800 mb-2">Delivery Signature</h4>
-                {mediaModal.signatureUrl ? (
-                  <div className="border-2 border-dashed border-gray-300 rounded-xl p-4 bg-gray-50 flex justify-center">
-                    <img
-                      src={mediaModal.signatureUrl}
-                      alt="Recipient signature"
-                      className="max-h-44 object-contain"
-                    />
-                  </div>
-                ) : (
-                  <p className="text-sm text-gray-500 font-semibold">No signature recorded.</p>
-                )}
-              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                {/* Column 1: Arrival Pictures */}
+                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
+                  <h4 className="text-sm font-extrabold text-gray-900">
+                    Arrival Pictures ({mediaModal.arrivalImageUrls.length})
+                  </h4>
+                  {mediaModal.arrivalImageUrls.length > 0 ? (
+                    <div className="space-y-3">
+                      {mediaModal.arrivalImageUrls.map((url, idx) => (
+                        <div key={`${url}-${idx}`} className="border rounded-xl overflow-hidden bg-white p-2 space-y-1.5">
+                          <a href={url} target="_blank" rel="noreferrer" className="block">
+                            <img
+                              src={url}
+                              alt={`Arrival photo ${idx + 1}`}
+                              className="w-full h-44 object-contain bg-white rounded"
+                            />
+                          </a>
+                          <a
+                            href={url}
+                            download={`arrival-${idx + 1}.jpg`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block text-center text-xs font-bold text-blue-700 hover:underline"
+                          >
+                            Open / Download Photo {idx + 1}
+                          </a>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500 font-semibold">No arrival photos.</p>
+                  )}
+                </div>
 
-              <div>
-                <h4 className="text-sm font-extrabold text-gray-800 mb-2">
-                  Intake &amp; Delivery Photos ({mediaModal.imageUrls.length})
-                </h4>
-                {mediaModal.imageUrls.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {mediaModal.imageUrls.map((url, idx) => (
+                {/* Column 2: Delivery Pictures */}
+                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
+                  <h4 className="text-sm font-extrabold text-gray-900">
+                    Delivery Pictures ({mediaModal.deliveryImageUrls.length})
+                  </h4>
+                  {mediaModal.deliveryImageUrls.length > 0 ? (
+                    <div className="space-y-3">
+                      {mediaModal.deliveryImageUrls.map((url, idx) => (
+                        <div key={`${url}-${idx}`} className="border rounded-xl overflow-hidden bg-white p-2 space-y-1.5">
+                          <a href={url} target="_blank" rel="noreferrer" className="block">
+                            <img
+                              src={url}
+                              alt={`Delivery photo ${idx + 1}`}
+                              className="w-full h-44 object-contain bg-white rounded"
+                            />
+                          </a>
+                          <a
+                            href={url}
+                            download={`delivery-${idx + 1}.jpg`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block text-center text-xs font-bold text-blue-700 hover:underline"
+                          >
+                            Open / Download Photo {idx + 1}
+                          </a>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500 font-semibold">No delivery photos.</p>
+                  )}
+                </div>
+
+                {/* Column 3: Signature */}
+                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
+                  <h4 className="text-sm font-extrabold text-gray-900">Signature</h4>
+                  {mediaModal.signatureUrl ? (
+                    <div className="border-2 border-dashed border-gray-300 rounded-xl p-3 bg-white space-y-2">
+                      <div className="flex justify-center items-center min-h-40">
+                        <img
+                          src={mediaModal.signatureUrl}
+                          alt="Recipient signature"
+                          className="max-h-40 object-contain"
+                        />
+                      </div>
                       <a
-                        key={`${url}-${idx}`}
-                        href={url}
+                        href={mediaModal.signatureUrl}
+                        download="signature.png"
                         target="_blank"
                         rel="noreferrer"
-                        className="block border rounded-xl overflow-hidden bg-gray-50"
+                        className="block text-center text-xs font-bold text-blue-700 hover:underline"
                       >
-                        <img
-                          src={url}
-                          alt={`Package photo ${idx + 1}`}
-                          className="w-full h-56 object-contain bg-white"
-                        />
+                        Open / Download Signature
                       </a>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-sm text-gray-500 font-semibold">No photos uploaded.</p>
-                )}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500 font-semibold">No signature recorded.</p>
+                  )}
+                </div>
               </div>
             </div>
           </div>
