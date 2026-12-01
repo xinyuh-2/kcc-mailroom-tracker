@@ -6,6 +6,7 @@ import { DirectoryEntry, PackageItem } from '@/types/mailroom';
 import { formatDateTime } from '@/lib/media';
 import IntakeTab from '@/components/IntakeTab';
 import DeliveryTab from '@/components/DeliveryTab';
+import SecurityGuardManager from '@/components/SecurityGuardManager';
 
 // Optional simple passcode gate (set NEXT_PUBLIC_ADMIN_PIN in .env.local, defaults to 8080)
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '8080';
@@ -27,7 +28,7 @@ export default function AdminDashboardPage() {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
 
-  const [activeView, setActiveView] = useState<'records' | 'intake' | 'delivery'>('records');
+  const [activeView, setActiveView] = useState<'records' | 'intake' | 'delivery' | 'guards'>('records');
   const [packages, setPackages] = useState<AdminPackageRow[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -775,7 +776,7 @@ export default function AdminDashboardPage() {
         >
           <h1 className="text-xl font-extrabold text-gray-900">Manager Admin Access</h1>
           <p className="text-sm font-semibold text-gray-600">
-            Enter the manager PIN to manage records, view signatures/photos, and export reports.
+            Enter the manager PIN to manage records, security guards, view signatures/photos, and export reports.
           </p>
           <input
             type="password"
@@ -845,6 +846,17 @@ export default function AdminDashboardPage() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveView('guards')}
+              className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
+                activeView === 'guards'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+              }`}
+            >
+              Security Guards
+            </button>
+            <button
+              type="button"
               onClick={() => void exportToCsv(filteredPackages, 'mailroom-filtered-export')}
               className="px-4 py-2.5 rounded-lg font-bold text-sm bg-emerald-700 hover:bg-emerald-800 text-white"
             >
@@ -870,254 +882,205 @@ export default function AdminDashboardPage() {
           <DeliveryTab packages={packages} directory={directory} onSaved={loadAllData} />
         )}
 
+        {/* Dedicated Security Guard Roster View */}
+        {activeView === 'guards' && <SecurityGuardManager />}
+
         {/* Master Editable Table */}
         {activeView === 'records' && (
-          <div className="bg-white p-6 rounded-xl shadow border border-gray-200 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search tracking #, recipient, building, manager note..."
-                className="flex-1 p-2.5 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-              />
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Pending' | 'Delivered')}
-                  className="p-2.5 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white"
-                >
-                  <option value="All">All Statuses</option>
-                  <option value="Pending">Pending Only</option>
-                  <option value="Delivered">Delivered Only</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => void loadAllData()}
-                  className="px-4 py-2.5 rounded-lg font-bold text-sm bg-gray-900 text-white hover:bg-black"
-                >
-                  Refresh
-                </button>
+          <div className="space-y-6">
+            <div className="bg-white p-6 rounded-xl shadow border border-gray-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search tracking #, recipient, building, manager note..."
+                  className="flex-1 p-2.5 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Pending' | 'Delivered')}
+                    className="p-2.5 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white"
+                  >
+                    <option value="All">All Statuses</option>
+                    <option value="Pending">Pending Only</option>
+                    <option value="Delivered">Delivered Only</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void exportToCsv(packages, 'mailroom-all-export')}
+                    className="px-4 py-2.5 rounded-lg font-bold text-sm bg-gray-900 hover:bg-black text-white"
+                  >
+                    Export All ({packages.length})
+                  </button>
+                </div>
               </div>
+
+              {selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-blue-50 border border-blue-200 px-4 py-3 rounded-lg">
+                  <span className="text-sm font-bold text-blue-950">
+                    {selectedIds.length} record(s) selected
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={updatingBulkStatus}
+                      onClick={() => void handleBulkStatusUpdate('Pending')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      Mark Pending
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingBulkStatus}
+                      onClick={() => void handleBulkStatusUpdate('Delivered')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      Mark Delivered
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void exportToCsv(selectedPackages, 'mailroom-selected-export')}
+                      className="px-3 py-1.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold"
+                    >
+                      Export Selected CSV
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingBulk}
+                      onClick={() => void handleBulkDelete()}
+                      className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      {deletingBulk ? 'Deleting...' : 'Delete Selected'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {loading ? (
+                <p className="text-sm font-semibold text-gray-600 py-6">Loading records...</p>
+              ) : filteredPackages.length === 0 ? (
+                <p className="text-sm font-semibold text-gray-600 py-6">No matching package records.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b-2 border-gray-200 text-gray-700">
+                        <th className="py-2.5 px-2">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredSelected}
+                            onChange={toggleSelectAllFiltered}
+                            aria-label="Select all filtered rows"
+                          />
+                        </th>
+                        <th className="py-2.5 px-2 font-extrabold">Tracking #</th>
+                        <th className="py-2.5 px-2 font-extrabold">Recipient</th>
+                        <th className="py-2.5 px-2 font-extrabold">Location</th>
+                        <th className="py-2.5 px-2 font-extrabold">Received</th>
+                        <th className="py-2.5 px-2 font-extrabold">Status</th>
+                        <th className="py-2.5 px-2 font-extrabold">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                      {filteredPackages.map((pkg) => {
+                        const idStr = String(pkg.id);
+                        const isChecked = selectedIds.includes(idStr);
+                        return (
+                          <tr key={idStr} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-2">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleRowSelection(idStr)}
+                                aria-label={`Select ${pkg.tracking_number}`}
+                              />
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-gray-900">
+                              {pkg.tracking_number}
+                              {pkg.notes && (
+                                <div className="text-xs font-normal text-gray-500 max-w-xs truncate">
+                                  {pkg.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="font-bold text-gray-900">{pkg.recipient_name}</div>
+                              <div className="text-xs text-gray-500">{pkg.recipient_email || '—'}</div>
+                            </td>
+                            <td className="py-2.5 px-2 font-semibold">
+                              {pkg.building} {pkg.room_number ? `• ${pkg.room_number}` : ''}
+                            </td>
+                            <td className="py-2.5 px-2 text-xs">
+                              <div>{formatDateTime(pkg.received_at)}</div>
+                              <div className="text-gray-500 font-semibold">{pkg.received_by || '—'}</div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <select
+                                value={pkg.status || 'Pending'}
+                                disabled={updatingRowId === idStr}
+                                onChange={(e) =>
+                                  void handleQuickStatusChange(
+                                    pkg,
+                                    e.target.value === 'Delivered' ? 'Delivered' : 'Pending'
+                                  )
+                                }
+                                className="p-1.5 border border-gray-300 rounded font-bold text-xs bg-white"
+                              >
+                                <option value="Pending">Pending</option>
+                                <option value="Delivered">Delivered</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void openPackageMedia(pkg)}
+                                  className="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-bold"
+                                >
+                                  Media
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPkg({ ...pkg })}
+                                  className="px-2.5 py-1 rounded bg-blue-100 hover:bg-blue-200 text-blue-900 text-xs font-bold"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeletePackage(pkg)}
+                                  className="px-2.5 py-1 rounded bg-red-100 hover:bg-red-200 text-red-900 text-xs font-bold"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
-            {/* Bulk Selection Action Bar */}
-            {selectedPackages.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-blue-50 border border-blue-200">
-                <div className="text-sm font-extrabold text-blue-950">
-                  {selectedPackages.length} log(s) selected
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={updatingBulkStatus}
-                    onClick={() => void handleBulkStatusUpdate('Delivered')}
-                    className="px-3.5 py-2 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white font-bold text-xs"
-                  >
-                    {updatingBulkStatus
-                      ? 'Updating...'
-                      : `Mark Delivered (${selectedPackages.length})`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={updatingBulkStatus}
-                    onClick={() => void handleBulkStatusUpdate('Pending')}
-                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs"
-                  >
-                    {updatingBulkStatus
-                      ? 'Updating...'
-                      : `Mark Pending (${selectedPackages.length})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void exportToCsv(selectedPackages, 'mailroom-selected-export')
-                    }
-                    className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
-                  >
-                    Export Selected CSV ({selectedPackages.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void exportToPdf(selectedPackages, 'Mailroom Selected Packages')
-                    }
-                    className="px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs"
-                  >
-                    Export Selected PDF ({selectedPackages.length})
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingBulk}
-                    onClick={() => void handleBulkDelete()}
-                    className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs"
-                  >
-                    {deletingBulk
-                      ? 'Deleting...'
-                      : `Delete Selected (${selectedPackages.length})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIds([])}
-                    className="px-3.5 py-2 rounded-lg bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold text-xs"
-                  >
-                    Clear Selection
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {loading ? (
-              <p className="text-center py-8 font-bold text-gray-600">Loading mailroom records...</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left border-collapse">
-                  <thead>
-                    <tr className="border-b-2 border-gray-300 bg-gray-100 text-gray-900 font-extrabold">
-                      <th className="p-3 w-10">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all filtered logs"
-                          checked={allFilteredSelected}
-                          onChange={toggleSelectAllFiltered}
-                          className="h-4 w-4 rounded border-gray-400 cursor-pointer"
-                        />
-                      </th>
-                      <th className="p-3">Tracking &amp; Carrier</th>
-                      <th className="p-3">Recipient</th>
-                      <th className="p-3">Location</th>
-                      <th className="p-3">Intake / Delivery</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3">Photos &amp; Sig</th>
-                      <th className="p-3 text-right">Manager Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-200 font-semibold text-gray-800">
-                    {filteredPackages.map((pkg) => {
-                      const rowId = String(pkg.id);
-                      const isChecked = selectedIds.includes(rowId);
-                      const isRowUpdating = updatingRowId === rowId;
-
-                      return (
-                        <tr
-                          key={pkg.id}
-                          className={`hover:bg-gray-50 ${isChecked ? 'bg-blue-50/50' : ''}`}
-                        >
-                          <td className="p-3">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select package ${pkg.tracking_number}`}
-                              checked={isChecked}
-                              onChange={() => toggleRowSelection(rowId)}
-                              className="h-4 w-4 rounded border-gray-400 cursor-pointer"
-                            />
-                          </td>
-                          <td className="p-3">
-                            <div className="font-mono font-bold text-gray-900">{pkg.tracking_number}</div>
-                            <div className="text-xs text-gray-600">
-                              {pkg.carrier} {pkg.carrier_type ? `(${pkg.carrier_type})` : ''}
-                            </div>
-                            {pkg.notes && (
-                              <div className="text-xs font-bold text-amber-800 mt-0.5">Note: {pkg.notes}</div>
-                            )}
-                            {pkg.manager_notes && (
-                              <div className="text-xs font-bold text-purple-900 bg-purple-50 border border-purple-200 rounded px-2 py-1 mt-1">
-                                Manager Only: {pkg.manager_notes}
-                              </div>
-                            )}
-                          </td>
-                          <td className="p-3">
-                            <div className="font-bold text-gray-900">{pkg.recipient_name}</div>
-                            <div className="text-xs text-gray-600">{pkg.recipient_email || 'No email'}</div>
-                          </td>
-                          <td className="p-3">
-                            {pkg.building} {pkg.room_number ? `Rm ${pkg.room_number}` : ''}
-                          </td>
-                          <td className="p-3 text-xs">
-                            <div>In: {formatDateTime(pkg.received_at)} ({pkg.received_by || '—'})</div>
-                            {pkg.status === 'Delivered' && (
-                              <div className="text-green-800 font-bold mt-0.5">
-                                Out: {formatDateTime(pkg.delivered_at)} ({pkg.delivered_by || '—'})
-                              </div>
-                            )}
-                          </td>
-                          <td className="p-3">
-                            <select
-                              aria-label={`Status for package ${pkg.tracking_number}`}
-                              disabled={isRowUpdating}
-                              value={pkg.status || 'Pending'}
-                              onChange={(e) =>
-                                void handleQuickStatusChange(
-                                  pkg,
-                                  e.target.value as 'Pending' | 'Delivered'
-                                )
-                              }
-                              className={`px-2.5 py-1 text-xs rounded-full font-extrabold uppercase border cursor-pointer disabled:opacity-50 ${
-                                pkg.status === 'Pending'
-                                  ? 'bg-amber-200 text-amber-900 border-amber-300'
-                                  : 'bg-green-200 text-green-900 border-green-300'
-                              }`}
-                            >
-                              <option value="Pending">Pending</option>
-                              <option value="Delivered">Delivered</option>
-                            </select>
-                          </td>
-                          <td className="p-3">
-                            <button
-                              type="button"
-                              onClick={() => void openPackageMedia(pkg)}
-                              className="text-blue-700 hover:text-blue-900 font-bold underline"
-                            >
-                              View Media
-                            </button>
-                          </td>
-                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => setEditingPkg({ ...pkg })}
-                              className="px-3 py-1.5 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold text-xs"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeletePackage(pkg)}
-                              className="px-3 py-1.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-900 font-bold text-xs"
-                            >
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            {/* Security Guard Roster directly accessible below records */}
+            <SecurityGuardManager />
           </div>
         )}
 
-        {/* Edit Record Modal */}
+        {/* Edit Modal */}
         {editingPkg && (
-          <div
-            className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-            onClick={() => setEditingPkg(null)}
-          >
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
             <form
               onSubmit={handleSaveEdit}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-gray-200 space-y-4 max-h-[90vh] overflow-y-auto"
+              className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center border-b pb-3">
-                <h2 className="text-lg font-extrabold text-gray-900">Edit Package Record</h2>
-                <button
-                  type="button"
-                  onClick={() => setEditingPkg(null)}
-                  className="text-sm font-bold text-gray-600 hover:text-gray-900"
-                >
-                  Close
-                </button>
-              </div>
+              <h2 className="text-lg font-extrabold text-gray-900">
+                Edit Package #{editingPkg.tracking_number}
+              </h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1125,8 +1088,10 @@ export default function AdminDashboardPage() {
                   <input
                     type="text"
                     value={editingPkg.tracking_number || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, tracking_number: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-mono font-bold text-sm"
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, tracking_number: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
                     required
                   />
                 </div>
@@ -1134,8 +1099,14 @@ export default function AdminDashboardPage() {
                   <label className="block text-xs font-bold text-gray-700 mb-1">Status</label>
                   <select
                     value={editingPkg.status || 'Pending'}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, status: e.target.value as 'Pending' | 'Delivered' })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-bold text-sm bg-white"
+                    onChange={(e) =>
+                      setEditingPkg({
+                    ...editingPkg,
+                    status: e.target.value as 'Pending' | 'Delivered',
+                     })
+                    }
+           
+                    className="w-full p-2 border rounded-lg font-semibold bg-white"
                   >
                     <option value="Pending">Pending</option>
                     <option value="Delivered">Delivered</option>
@@ -1146,9 +1117,10 @@ export default function AdminDashboardPage() {
                   <input
                     type="text"
                     value={editingPkg.recipient_name || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, recipient_name: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
-                    required
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, recipient_name: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
                   />
                 </div>
                 <div>
@@ -1156,8 +1128,10 @@ export default function AdminDashboardPage() {
                   <input
                     type="email"
                     value={editingPkg.recipient_email || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, recipient_email: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, recipient_email: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
                   />
                 </div>
                 <div>
@@ -1166,7 +1140,7 @@ export default function AdminDashboardPage() {
                     type="text"
                     value={editingPkg.building || ''}
                     onChange={(e) => setEditingPkg({ ...editingPkg, building: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                    className="w-full p-2 border rounded-lg font-semibold"
                   />
                 </div>
                 <div>
@@ -1174,52 +1148,57 @@ export default function AdminDashboardPage() {
                   <input
                     type="text"
                     value={editingPkg.room_number || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, room_number: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, room_number: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Carrier</label>
-                  <input
-                    type="text"
-                    value={editingPkg.carrier || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, carrier: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Received By (Staff)</label>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Received By</label>
                   <input
                     type="text"
                     value={editingPkg.received_by || ''}
-                    onChange={(e) => setEditingPkg({ ...editingPkg, received_by: e.target.value })}
-                    className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, received_by: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Delivered By</label>
+                  <input
+                    type="text"
+                    value={editingPkg.delivered_by || ''}
+                    onChange={(e) =>
+                      setEditingPkg({ ...editingPkg, delivered_by: e.target.value })
+                    }
+                    className="w-full p-2 border rounded-lg font-semibold"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Public / Staff Notes (visible in main tracker UI)
-                </label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Public Notes</label>
                 <textarea
-                  rows={2}
                   value={editingPkg.notes || ''}
                   onChange={(e) => setEditingPkg({ ...editingPkg, notes: e.target.value })}
-                  className="w-full p-2.5 border-2 border-gray-300 rounded-lg font-semibold text-sm"
+                  rows={2}
+                  className="w-full p-2 border rounded-lg font-semibold"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-purple-900 mb-1">
-                  Manager-Only Comment (hidden from regular user/staff views)
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Manager-Only Comment
                 </label>
                 <textarea
-                  rows={2}
                   value={editingPkg.manager_notes || ''}
-                  onChange={(e) => setEditingPkg({ ...editingPkg, manager_notes: e.target.value })}
-                  placeholder="Internal manager note..."
-                  className="w-full p-2.5 border-2 border-purple-300 rounded-lg font-semibold text-sm bg-purple-50/40"
+                  onChange={(e) =>
+                    setEditingPkg({ ...editingPkg, manager_notes: e.target.value })
+                  }
+                  rows={2}
+                  className="w-full p-2 border rounded-lg font-semibold"
                 />
               </div>
 
@@ -1227,14 +1206,14 @@ export default function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setEditingPkg(null)}
-                  className="px-4 py-2 rounded-lg bg-gray-100 font-bold text-sm text-gray-800"
+                  className="px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold text-sm"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="px-5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 font-bold text-sm text-white"
+                  className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold text-sm"
                 >
                   {savingEdit ? 'Saving...' : 'Save Changes'}
                 </button>
@@ -1243,123 +1222,75 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* 3-Section Media Preview Modal: Arrival Pictures, Delivery Pictures, Signature */}
+        {/* Media Modal */}
         {mediaModal && (
-          <div
-            className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-            onClick={() => setMediaModal(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-2xl max-w-5xl w-full p-6 shadow-2xl border border-gray-200 space-y-6 max-h-[90vh] overflow-y-auto"
-            >
-              <div className="flex justify-between items-start border-b pb-3">
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-4 border-b pb-3">
                 <div>
-                  <h3 className="text-lg font-extrabold text-gray-900">{mediaModal.title}</h3>
-                  <p className="text-sm font-semibold text-gray-600">{mediaModal.subtitle}</p>
+                  <h2 className="text-lg font-extrabold text-gray-900">{mediaModal.title}</h2>
+                  <p className="text-xs font-semibold text-gray-600">{mediaModal.subtitle}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMediaModal(null)}
-                  className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold text-sm"
+                  className="px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-bold"
                 >
                   Close
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                {/* Column 1: Arrival Pictures */}
-                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
-                  <h4 className="text-sm font-extrabold text-gray-900">
-                    Arrival Pictures ({mediaModal.arrivalImageUrls.length})
-                  </h4>
-                  {mediaModal.arrivalImageUrls.length > 0 ? (
-                    <div className="space-y-3">
-                      {mediaModal.arrivalImageUrls.map((url, idx) => (
-                        <div key={`${url}-${idx}`} className="border rounded-xl overflow-hidden bg-white p-2 space-y-1.5">
-                          <a href={url} target="_blank" rel="noreferrer" className="block">
-                            <img
-                              src={url}
-                              alt={`Arrival photo ${idx + 1}`}
-                              className="w-full h-44 object-contain bg-white rounded"
-                            />
-                          </a>
-                          <a
-                            href={url}
-                            download={`arrival-${idx + 1}.jpg`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="block text-center text-xs font-bold text-blue-700 hover:underline"
-                          >
-                            Open / Download Photo {idx + 1}
-                          </a>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-sm text-gray-500 font-semibold">No arrival photos.</p>
-                  )}
-                </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-gray-800 mb-2">
+                  Arrival Photos ({mediaModal.arrivalImageUrls.length})
+                </h3>
+                {mediaModal.arrivalImageUrls.length === 0 ? (
+                  <p className="text-xs text-gray-500">No arrival photos.</p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {mediaModal.arrivalImageUrls.map((url, idx) => (
+                      <img
+                        key={url + idx}
+                        src={url}
+                        alt={`Arrival ${idx + 1}`}
+                        className="w-full h-36 object-cover rounded-lg border"
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
 
-                {/* Column 2: Delivery Pictures */}
-                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
-                  <h4 className="text-sm font-extrabold text-gray-900">
-                    Delivery Pictures ({mediaModal.deliveryImageUrls.length})
-                  </h4>
-                  {mediaModal.deliveryImageUrls.length > 0 ? (
-                    <div className="space-y-3">
-                      {mediaModal.deliveryImageUrls.map((url, idx) => (
-                        <div key={`${url}-${idx}`} className="border rounded-xl overflow-hidden bg-white p-2 space-y-1.5">
-                          <a href={url} target="_blank" rel="noreferrer" className="block">
-                            <img
-                              src={url}
-                              alt={`Delivery photo ${idx + 1}`}
-                              className="w-full h-44 object-contain bg-white rounded"
-                            />
-                          </a>
-                          <a
-                            href={url}
-                            download={`delivery-${idx + 1}.jpg`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="block text-center text-xs font-bold text-blue-700 hover:underline"
-                          >
-                            Open / Download Photo {idx + 1}
-                          </a>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-sm text-gray-500 font-semibold">No delivery photos.</p>
-                  )}
-                </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-gray-800 mb-2">
+                  Delivery Photos ({mediaModal.deliveryImageUrls.length})
+                </h3>
+                {mediaModal.deliveryImageUrls.length === 0 ? (
+                  <p className="text-xs text-gray-500">No delivery photos.</p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {mediaModal.deliveryImageUrls.map((url, idx) => (
+                      <img
+                        key={url + idx}
+                        src={url}
+                        alt={`Delivery ${idx + 1}`}
+                        className="w-full h-36 object-cover rounded-lg border"
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
 
-                {/* Column 3: Signature */}
-                <div className="border border-gray-200 rounded-xl p-4 bg-slate-50 space-y-3">
-                  <h4 className="text-sm font-extrabold text-gray-900">Signature</h4>
-                  {mediaModal.signatureUrl ? (
-                    <div className="border-2 border-dashed border-gray-300 rounded-xl p-3 bg-white space-y-2">
-                      <div className="flex justify-center items-center min-h-40">
-                        <img
-                          src={mediaModal.signatureUrl}
-                          alt="Recipient signature"
-                          className="max-h-40 object-contain"
-                        />
-                      </div>
-                      <a
-                        href={mediaModal.signatureUrl}
-                        download="signature.png"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="block text-center text-xs font-bold text-blue-700 hover:underline"
-                      >
-                        Open / Download Signature
-                      </a>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-gray-500 font-semibold">No signature recorded.</p>
-                  )}
-                </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-gray-800 mb-2">Signature</h3>
+                {mediaModal.signatureUrl ? (
+                  <img
+                    src={mediaModal.signatureUrl}
+                    alt="Signature"
+                    className="max-h-36 object-contain border rounded-lg p-2 bg-gray-50"
+                  />
+                ) : (
+                  <p className="text-xs text-gray-500">No signature recorded.</p>
+                )}
               </div>
             </div>
           </div>

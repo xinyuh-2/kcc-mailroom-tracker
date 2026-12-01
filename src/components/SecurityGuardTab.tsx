@@ -50,7 +50,13 @@ const CAMPUS_BUILDINGS = [
 const MAX_INTAKE_PHOTOS = 4;
 const PENDING_SECURITY_INTAKES_KEY = 'mailroom_pending_security_intakes_v1';
 const CACHED_SECURITY_DIR_KEY = 'mailroom_cached_security_directory_v1';
+const CACHED_SECURITY_GUARDS_KEY = 'mailroom_cached_security_guards_v1';
 const UNATTENDED_STATUS = 'Unattended';
+
+interface SecurityGuard {
+  id: string;
+  name: string;
+}
 
 interface QueuedSecurityIntakeJob {
   id: string;
@@ -143,12 +149,15 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
   const [queuedJobs, setQueuedJobs] = useState<QueuedSecurityIntakeJob[]>([]);
   const [localDirectory, setLocalDirectory] = useState<DirectoryEntry[]>(directory);
 
+  const [guards, setGuards] = useState<SecurityGuard[]>([]);
+  const [selectedGuard, setSelectedGuard] = useState('');
+  const [customGuardName, setCustomGuardName] = useState('');
+
   const [trackingNum, setTrackingNum] = useState('');
   const [recipient, setRecipient] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
   const [building, setBuilding] = useState('Iliahi');
   const [roomNumber, setRoomNumber] = useState('');
-  const [receivedBy, setReceivedBy] = useState('Security Guard');
 
   const [carrier, setCarrier] = useState('Amazon');
   const [customCarrier, setCustomCarrier] = useState('');
@@ -169,6 +178,46 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
   const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    async function loadGuards() {
+      // Load cached guards immediately for instant/offline rendering
+      if (typeof window !== 'undefined') {
+        const cached = window.localStorage.getItem(CACHED_SECURITY_GUARDS_KEY);
+        if (cached) {
+          try {
+            const parsed = JSON.parse(cached) as SecurityGuard[];
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setGuards(parsed);
+              setSelectedGuard((prev) => prev || parsed[0].name);
+            }
+          } catch {}
+        }
+      }
+
+      // Fetch latest active guard roster from Supabase
+      const { data, error } = await supabase
+        .from('security_guards')
+        .select('id, name')
+        .eq('active', true)
+        .order('name', { ascending: true });
+
+      if (!error && data) {
+        setGuards(data);
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(CACHED_SECURITY_GUARDS_KEY, JSON.stringify(data));
+        }
+        setSelectedGuard((prev) => {
+          if (prev && (prev === 'Other' || data.some((g) => g.name === prev))) return prev;
+          return data[0]?.name || 'Other';
+        });
+      } else if (guards.length === 0) {
+        setSelectedGuard((prev) => prev || 'Other');
+      }
+    }
+
+    void loadGuards();
+  }, []);
+
+  useEffect(() => {
     setQueuedJobs(readQueuedSecurityIntakes());
 
     if (directory.length > 0) {
@@ -181,9 +230,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
       if (cached) {
         try {
           setLocalDirectory(JSON.parse(cached));
-        } catch {
-          // ignore malformed cache
-        }
+        } catch {}
       }
     }
   }, [directory]);
@@ -213,9 +260,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
 
   useEffect(() => {
     return () => {
-      if (scanTimeoutRef.current) {
-        clearTimeout(scanTimeoutRef.current);
-      }
+      if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
       previewsRef.current.forEach((url) => URL.revokeObjectURL(url));
       if (scannerRef.current) {
         scannerRef.current.stop().catch(() => {});
@@ -461,7 +506,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
     setRecipient('');
     setRecipientEmail('');
     setRoomNumber('');
-    setReceivedBy('Security Guard');
+    setCustomGuardName('');
     setCustomCarrier('');
     setCustomCarrierType('');
     setNotes('');
@@ -477,7 +522,10 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
     const finalCarrierType =
       carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
     const finalRecipient = recipient.trim() || 'Unattended Recipient';
-    const finalReceivedBy = receivedBy.trim() || 'Security Guard';
+    const finalReceivedBy =
+      selectedGuard === 'Other'
+        ? customGuardName.trim() || 'Security Guard'
+        : selectedGuard || 'Security Guard';
     const finalNotes = formatUnattendedNotes(notes);
     const nowIso = new Date().toISOString();
 
@@ -680,6 +728,42 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         </div>
       </div>
 
+      {/* Security Guard Name Dropdown */}
+      <div>
+        <label className="block text-base font-bold text-gray-900 mb-1.5">
+          Security Guard Name *
+        </label>
+        <select
+          value={selectedGuard}
+          onChange={(e) => setSelectedGuard(e.target.value)}
+          required
+          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
+        >
+          {guards.length === 0 && (
+            <option value="" disabled>
+              No guards configured — select Other below
+            </option>
+          )}
+          {guards.map((g) => (
+            <option key={g.id} value={g.name}>
+              {g.name}
+            </option>
+          ))}
+          <option value="Other">Other (Enter Name)</option>
+        </select>
+
+        {selectedGuard === 'Other' && (
+          <input
+            type="text"
+            value={customGuardName}
+            onChange={(e) => setCustomGuardName(e.target.value)}
+            required
+            placeholder="Enter security guard name..."
+            className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
+          />
+        )}
+      </div>
+
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           Tracking Number / Barcode *
@@ -871,20 +955,6 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
             placeholder="e.g. 102 or 204B"
           />
         </div>
-      </div>
-
-      <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Logged By (Security Guard) *
-        </label>
-        <input
-          type="text"
-          value={receivedBy}
-          onChange={(e) => setReceivedBy(e.target.value)}
-          required
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="Security Guard name or badge/initials"
-        />
       </div>
 
       <div>
