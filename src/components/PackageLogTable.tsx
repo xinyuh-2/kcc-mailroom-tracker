@@ -1,13 +1,39 @@
 'use client';
 import { useState } from 'react';
+import { createWorker } from 'tesseract.js';
 import { PackageItem } from '@/types/mailroom';
 import { formatDateTime } from '@/lib/media';
 
 interface Props {
   packages: PackageItem[];
+  onExtractedTrackingNumber?: (trackingNumber: string, pkg: PackageItem) => void;
 }
 
-export default function PackageLogTable({ packages }: Props) {
+function extractTrackingNumberFromText(rawText: string): string | null {
+  const cleaned = rawText.replace(/\s+/g, ' ').trim();
+  const candidates = cleaned.match(/[A-Z0-9-]{8,34}/gi) || [];
+
+  const best = candidates.find((token) => {
+    const alnum = token.replace(/-/g, '');
+    return alnum.length >= 10 && /\d{6,}/.test(alnum);
+  });
+
+  return best ? best.replace(/[^A-Z0-9]/gi, '').toUpperCase() : null;
+}
+
+async function readTrackingNumberFromImageUrl(imageUrl: string): Promise<string | null> {
+  const worker = await createWorker('eng');
+  try {
+    const {
+      data: { text },
+    } = await worker.recognize(imageUrl);
+    return extractTrackingNumberFromText(text);
+  } finally {
+    await worker.terminate();
+  }
+}
+
+export default function PackageLogTable({ packages, onExtractedTrackingNumber }: Props) {
   const [historySearch, setHistorySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Pending' | 'Delivered'>('All');
   const [selectedSignature, setSelectedSignature] = useState<{
@@ -21,7 +47,30 @@ export default function PackageLogTable({ packages }: Props) {
     recipientName: string;
     trackingNumber: string;
     urls: string[];
+    pkg?: PackageItem;
   } | null>(null);
+  const [readingPhotoIndex, setReadingPhotoIndex] = useState<number | null>(null);
+  const [ocrResults, setOcrResults] = useState<Record<number, string>>({});
+
+  async function handleReadNumberFromPhoto(url: string, index: number) {
+    if (readingPhotoIndex !== null) return;
+    setReadingPhotoIndex(index);
+    try {
+      const detected = await readTrackingNumberFromImageUrl(url);
+      if (detected) {
+        setOcrResults((prev) => ({ ...prev, [index]: detected }));
+        if (selectedPhotos?.pkg && onExtractedTrackingNumber) {
+          onExtractedTrackingNumber(detected, selectedPhotos.pkg);
+        }
+      } else {
+        alert('Could not read a tracking number from this photo.');
+      }
+    } catch {
+      alert('Failed to read text from photo. If this is a remote image, ensure CORS is enabled.');
+    } finally {
+      setReadingPhotoIndex(null);
+    }
+  }
 
   const filteredHistory = packages.filter((p) => {
     const matchesStatus = statusFilter === 'All' || p.status === statusFilter;
@@ -192,14 +241,16 @@ export default function PackageLogTable({ packages }: Props) {
                     {intakePhotos.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setOcrResults({});
                           setSelectedPhotos({
                             title: 'Intake Photos',
                             recipientName: p.recipient_name || 'Recipient',
                             trackingNumber: p.tracking_number,
                             urls: intakePhotos,
-                          })
-                        }
+                            pkg: p,
+                          });
+                        }}
                         className="text-blue-700 hover:text-blue-900 font-bold underline"
                       >
                         View{intakePhotos.length > 1 ? ` (${intakePhotos.length})` : ''}
@@ -212,14 +263,16 @@ export default function PackageLogTable({ packages }: Props) {
                     {deliveryPhotos.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setOcrResults({});
                           setSelectedPhotos({
                             title: 'Delivery Photos',
                             recipientName: p.recipient_name || 'Recipient',
                             trackingNumber: p.tracking_number,
                             urls: deliveryPhotos,
-                          })
-                        }
+                            pkg: p,
+                          });
+                        }}
                         className="text-green-700 hover:text-green-900 font-bold underline"
                       >
                         View{deliveryPhotos.length > 1 ? ` (${deliveryPhotos.length})` : ''}
@@ -313,17 +366,32 @@ export default function PackageLogTable({ packages }: Props) {
                       className="w-full h-60 object-contain bg-white rounded-lg border border-slate-200"
                     />
                   </a>
-                  <div className="mt-2 flex items-center justify-between px-1">
+                  <div className="mt-2 flex items-center justify-between gap-2 px-1">
                     <span className="text-sm font-bold text-gray-700">Photo {index + 1}</span>
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-sm font-bold text-blue-700 underline"
-                    >
-                      Open Full Size
-                    </a>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void handleReadNumberFromPhoto(url, index)}
+                        disabled={readingPhotoIndex !== null}
+                        className="text-sm font-bold text-emerald-700 hover:text-emerald-900 underline disabled:opacity-50"
+                      >
+                        {readingPhotoIndex === index ? 'Reading #...' : 'Read # from Photo'}
+                      </button>
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sm font-bold text-blue-700 underline"
+                      >
+                        Open Full Size
+                      </a>
+                    </div>
                   </div>
+                  {ocrResults[index] && (
+                    <div className="mt-2 px-2 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold text-emerald-900">
+                      Detected #: {ocrResults[index]}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
