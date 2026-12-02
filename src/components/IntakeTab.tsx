@@ -781,7 +781,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
             <div className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-2 text-white">
               <span className="text-xs font-semibold text-gray-300">
-                Hold ~6–10 in back &amp; align with laser
+                Keep the entire barcode visible and move slowly until focused.
               </span>
               <div className="flex gap-2">
                 <button
