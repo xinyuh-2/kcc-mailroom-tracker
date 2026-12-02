@@ -256,67 +256,98 @@ export default function IntakeTab({ directory, onSaved }: Props) {
   }
 
   async function startScanner() {
-    if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
-    setIsScanning(true);
-    setTorchOn(false);
-    setCanTorch(false);
-    setZoomed(false);
-
-    scanTimeoutRef.current = setTimeout(async () => {
-      try {
-        const html5QrCode = new Html5Qrcode('barcode-reader', {
-          formatsToSupport: [
-            Html5QrcodeSupportedFormats.CODE_128,
-            Html5QrcodeSupportedFormats.CODE_39,
-            Html5QrcodeSupportedFormats.ITF,
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.QR_CODE,
-            Html5QrcodeSupportedFormats.DATA_MATRIX,
-            Html5QrcodeSupportedFormats.PDF_417,
-          ],
-          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-          verbose: false,
-        });
-        scannerRef.current = html5QrCode;
-
-        await html5QrCode.start(
-          { facingMode: 'environment' },
-          {
-            fps: 10,
-            qrbox: (viewfinderWidth, viewfinderHeight) => ({
-              width: Math.floor(viewfinderWidth * 0.88),
-              height: Math.floor(viewfinderHeight * 0.4),
-            }),
-            videoConstraints: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-          },
-          (decodedText) => {
-            if (typeof navigator !== 'undefined' && navigator.vibrate) {
-              navigator.vibrate(100);
-            }
-            setTrackingNum(decodedText);
-            void stopScanner();
-          },
-          () => {}
-        );
-
-        await detectTorchSupport(html5QrCode);
-
-        try {
-          await html5QrCode.applyVideoConstraints({
-            advanced: [{ focusMode: 'continuous' } as any],
-          });
-        } catch {}
-      } catch {
-        alert('Camera permission denied or unavailable. Make sure you are using HTTPS.');
-        setIsScanning(false);
-      }
-    }, 100);
+  if (scanTimeoutRef.current) {
+    clearTimeout(scanTimeoutRef.current);
   }
+
+  setIsScanning(true);
+  setTorchOn(false);
+  setCanTorch(false);
+  setZoomed(false);
+
+  let scanCompleted = false;
+
+  scanTimeoutRef.current = setTimeout(async () => {
+    try {
+      const html5QrCode = new Html5Qrcode('barcode-reader', {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.CODABAR,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.DATA_MATRIX,
+          Html5QrcodeSupportedFormats.PDF_417,
+          Html5QrcodeSupportedFormats.AZTEC,
+          Html5QrcodeSupportedFormats.MAXICODE,
+        ],
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true,
+        },
+        verbose: false,
+      });
+
+      scannerRef.current = html5QrCode;
+
+      await html5QrCode.start(
+        { facingMode: 'environment' },
+        {
+          fps: 15,
+          disableFlip: false,
+          videoConstraints: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+        },
+        (decodedText) => {
+          if (scanCompleted) return;
+
+          const trackingNumber = decodedText.trim();
+
+          if (!trackingNumber) return;
+
+          scanCompleted = true;
+
+          if (navigator.vibrate) {
+            navigator.vibrate(100);
+          }
+
+          setTrackingNum(trackingNumber);
+          void stopScanner();
+        },
+        () => {}
+      );
+
+      if (scanCompleted) return;
+
+      await detectTorchSupport(html5QrCode);
+
+      try {
+        await html5QrCode.applyVideoConstraints({
+          advanced: [
+            { focusMode: 'continuous' } as any,
+          ],
+        });
+      } catch {
+        // Continuous autofocus is device-dependent.
+      }
+
+    } catch (error) {
+      console.error('Barcode scanner error:', error);
+      await stopScanner();
+
+      alert(
+        'Unable to start camera. Check camera permissions and try again.'
+      );
+    }
+  }, 100);
+}
 
   async function toggleTorch() {
     if (!scannerRef.current) return;
