@@ -10,13 +10,13 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.119.0",
+    "@supabase/supabase-js": "^2.120.0",
     "html5-qrcode": "^2.3.8",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "resend": "^6.38.1",
-    "signature_pad": "^5.1.4",
+    "signature_pad": "^5.1.8",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {

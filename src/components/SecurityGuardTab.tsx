@@ -7,7 +7,7 @@ import EmailLookupInput from './EmailLookupInput';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { saveToDirectory } from '@/lib/directory';
 
-const CARRIERS = ['Amazon', 'USPS', 'UPS', 'FedEx', 'DHL', 'OnTrac/Lasership', 'Internal Campus', 'Other'];
+const CARRIERS = ['Unknown', 'Amazon', 'USPS', 'UPS', 'FedEx', 'DHL', 'OnTrac/Lasership', 'Internal Campus', 'Other'];
 const CARRIERS_TYPES = [
   'Ground',
   'First class',
@@ -65,6 +65,9 @@ interface QueuedSecurityIntakeJob {
   trackingNumber: string;
   recipientName: string;
   recipientEmail: string;
+  foundBuilding?: string;
+  foundLocation?: string;
+  storedLocation?: string;
   building: string;
   roomNumber: string;
   receivedBy: string;
@@ -140,6 +143,15 @@ function writeQueuedSecurityIntakes(jobs: QueuedSecurityIntakeJob[]) {
   window.localStorage.setItem(PENDING_SECURITY_INTAKES_KEY, JSON.stringify(jobs));
 }
 
+async function notifyMailroom(payload: Record<string, unknown>) {
+  const response = await fetch('/api/send-email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, type: 'unattended_intake', is_unattended: true }),
+  });
+  if (!response.ok) throw new Error(`Notification failed (${response.status}): ${await response.text()}`);
+}
+
 export default function SecurityGuardTab({ directory, onSaved }: Props) {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -156,14 +168,18 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
   const [trackingNum, setTrackingNum] = useState('');
   const [recipient, setRecipient] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
-  const [building, setBuilding] = useState('Iliahi');
+  const [building, setBuilding] = useState('');
   const [roomNumber, setRoomNumber] = useState('');
 
-  const [carrier, setCarrier] = useState('Amazon');
+  const [carrier, setCarrier] = useState('Unknown');
   const [customCarrier, setCustomCarrier] = useState('');
-  const [carrierType, setCarrierType] = useState('Ground');
+  const [carrierType, setCarrierType] = useState('Unknown');
   const [customCarrierType, setCustomCarrierType] = useState('');
   const [notes, setNotes] = useState('');
+  const [foundBuilding, setFoundBuilding] = useState('');
+  const [otherBuilding, setOtherBuilding] = useState('');
+  const [foundLocation, setFoundLocation] = useState('');
+  const [storedLocation, setStoredLocation] = useState('');
 
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
@@ -187,7 +203,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
             const parsed = JSON.parse(cached) as SecurityGuard[];
             if (Array.isArray(parsed) && parsed.length > 0) {
               setGuards(parsed);
-              setSelectedGuard((prev) => prev || parsed[0].name);
+              setSelectedGuard((prev) => prev || '');
             }
           } catch {}
         }
@@ -207,7 +223,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         }
         setSelectedGuard((prev) => {
           if (prev && (prev === 'Other' || data.some((g) => g.name === prev))) return prev;
-          return data[0]?.name || 'Other';
+          return '';
         });
       } else if (guards.length === 0) {
         setSelectedGuard((prev) => prev || 'Other');
@@ -443,9 +459,13 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
 
         const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
 
-        const { error: insertError } = await supabase.from('packages').insert([
+        const { data: savedPackage, error: insertError } = await supabase.from('packages').insert([
           {
             tracking_number: job.trackingNumber,
+            found_building: job.foundBuilding || null,
+            found_location: job.foundLocation || null,
+            stored_location: job.storedLocation || null,
+            review_status: 'Awaiting Review',
             recipient_name: job.recipientName,
             recipient_email: job.recipientEmail,
             building: job.building,
@@ -461,30 +481,36 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
             status: job.status || UNATTENDED_STATUS,
             is_unattended: true,
           },
-        ]);
+        ]).select('internal_tracking_number').single();
 
         if (insertError) throw insertError;
 
-        if (job.directoryEntry) {
-          await saveToDirectory(job.directoryEntry);
+        try {
+          await notifyMailroom({
+            recipient_name: job.recipientName,
+            timestamp: job.nowIso,
+            packages: [{
+              internal_tracking_number: savedPackage?.internal_tracking_number,
+              tracking_number: job.trackingNumber,
+              carrier: job.carrier,
+              building: job.building,
+              room_number: job.roomNumber,
+              found_building: job.foundBuilding,
+              found_location: job.foundLocation,
+              stored_location: job.storedLocation,
+              received_by: job.receivedBy,
+              review_status: 'Awaiting Review',
+              notes: job.notes,
+              photo_url: primaryPhotoUrl,
+            }],
+          });
+        } catch (err) {
+          console.error(err);
+          alert('Offline report saved, but email notification failed. Notify the mailroom manually.');
         }
-
-        if (job.emailPayload) {
-          try {
-            await fetch('/api/send-email', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                ...job.emailPayload,
-                packages: job.emailPayload.packages.map((pkg) => ({
-                  ...pkg,
-                  photo_url: primaryPhotoUrl,
-                })),
-              }),
-            });
-          } catch (emailErr) {
-            console.error('Failed to send queued unattended intake email:', emailErr);
-          }
+        if (job.directoryEntry) {
+          try { await saveToDirectory(job.directoryEntry); }
+          catch (err) { console.error('Directory update failed:', err); }
         }
       } catch (err) {
         console.error('Failed to sync queued security intake, keeping in queue:', err);
@@ -510,13 +536,26 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
     setCustomCarrier('');
     setCustomCarrierType('');
     setNotes('');
+    setBuilding('');
+    setFoundBuilding('');
+    setOtherBuilding('');
+    setFoundLocation('');
+    setStoredLocation('');
+    setCarrier('Unknown');
+    setCarrierType('Unknown');
     syncPhotoPreviews([]);
     if (photoInputRef.current) photoInputRef.current.value = '';
   }
 
   async function handleSecurityIntake(e: React.FormEvent) {
     e.preventDefault();
+    const finalFoundBuilding = foundBuilding === 'Other' ? otherBuilding.trim() : foundBuilding;
+    if (!finalFoundBuilding || !foundLocation.trim()) {
+      alert('Please enter the building and exact location found.');
+      return;
+    }
     setLoading(true);
+    try {
 
     const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
     const finalCarrierType =
@@ -545,6 +584,9 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         createdAt: new Date().toISOString(),
         nowIso,
         trackingNumber: trackingNum,
+        foundBuilding: finalFoundBuilding,
+        foundLocation: foundLocation.trim(),
+        storedLocation: storedLocation.trim(),
         recipientName: finalRecipient,
         recipientEmail,
         building,
@@ -622,9 +664,13 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
 
     const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
 
-    const { error } = await supabase.from('packages').insert([
+    const { data: savedPackage, error } = await supabase.from('packages').insert([
       {
         tracking_number: trackingNum,
+        found_building: finalFoundBuilding,
+        found_location: foundLocation.trim(),
+        stored_location: storedLocation.trim() || null,
+        review_status: 'Awaiting Review',
         recipient_name: finalRecipient,
         recipient_email: recipientEmail,
         building,
@@ -640,7 +686,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         status: UNATTENDED_STATUS,
         is_unattended: true,
       },
-    ]);
+    ]).select('internal_tracking_number').single();
 
     if (error) {
       alert('Error saving unattended package: ' + error.message);
@@ -648,45 +694,41 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
       return;
     }
 
-    if (recipientEmail.trim()) {
-      await saveToDirectory({
-        name: finalRecipient,
-        email: recipientEmail,
-        building,
-        room_number: roomNumber,
+    let emailSent = false;
+    try {
+      await notifyMailroom({
+        recipient_name: finalRecipient,
+        timestamp: nowIso,
+        packages: [{
+          internal_tracking_number: savedPackage?.internal_tracking_number,
+          tracking_number: trackingNum,
+          carrier: finalCarrier,
+          building,
+          room_number: roomNumber,
+          found_building: finalFoundBuilding,
+          found_location: foundLocation.trim(),
+          stored_location: storedLocation.trim(),
+          received_by: finalReceivedBy,
+          review_status: 'Awaiting Review',
+          notes: finalNotes,
+          photo_url: primaryPhotoUrl,
+        }],
       });
-      try {
-        await fetch('/api/send-email', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'unattended_intake',
-            is_unattended: true,
-            recipient_email: recipientEmail,
-            recipient_name: finalRecipient,
-            timestamp: nowIso,
-            packages: [
-              {
-                tracking_number: trackingNum,
-                carrier: `${finalCarrier} (${finalCarrierType})`,
-                building,
-                room_number: roomNumber,
-                notes: finalNotes,
-                status: UNATTENDED_STATUS,
-                photo_url: primaryPhotoUrl,
-              },
-            ],
-          }),
-        });
-      } catch (err) {
-        console.error('Failed to send unattended intake email:', err);
-      }
+      emailSent = true;
+    } catch (err) { console.error('Mailroom notification failed:', err); }
+    if (recipientEmail.trim()) {
+      try { await saveToDirectory({ name: finalRecipient, email: recipientEmail, building, room_number: roomNumber }); }
+      catch (err) { console.error('Directory update failed:', err); }
     }
-
-    setLoading(false);
     resetForm();
+    alert(`Report saved: ${savedPackage?.internal_tracking_number || 'Tracking number unavailable'}. ${emailSent ? 'Mailroom notification accepted.' : 'Email failed. Notify the mailroom manually; do not resubmit.'}`);
     await onSaved();
-    alert('Unattended package logged successfully!');
+    } catch (err) {
+      console.error(err);
+      alert('Unable to complete submission. Check the records before retrying.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -696,9 +738,9 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
     >
       <div className="flex flex-wrap justify-between items-center gap-3 border-b pb-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-xl font-extrabold text-gray-900">Security Guard — Unattended Intake</h2>
+          <h2 className="text-xl font-extrabold text-gray-900">Report Unattended Mail</h2>
           <span className="px-2.5 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-900">
-            Auto-Logged: Unattended
+            Awaiting Review
           </span>
           <span
             className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${
@@ -739,11 +781,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
           required
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
         >
-          {guards.length === 0 && (
-            <option value="" disabled>
-              No guards configured — select Other below
-            </option>
-          )}
+          <option value="" disabled>Select your name</option>
           {guards.map((g) => (
             <option key={g.id} value={g.name}>
               {g.name}
@@ -764,16 +802,55 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         )}
       </div>
 
+      <section className="space-y-3 rounded-xl border p-4">
+        <h3 className="text-lg font-bold">1. Where did you find it?</h3>
+        <label className="block font-bold">Building Found *</label>
+        <select required value={foundBuilding} onChange={e => setFoundBuilding(e.target.value)} className="w-full rounded-lg border p-3">
+          <option value="">Select building</option>
+          {CAMPUS_BUILDINGS.map(b => <option key={b} value={b}>{b}</option>)}
+        </select>
+        {foundBuilding === 'Other' && <input required value={otherBuilding} onChange={e => setOtherBuilding(e.target.value)} placeholder="Specify building or outdoor area" className="w-full rounded-lg border p-3" />}
+        <label className="block font-bold">Exact Location Found *</label>
+        <input required value={foundLocation} onChange={e => setFoundLocation(e.target.value)} placeholder="e.g. Outside Room 205" className="w-full rounded-lg border p-3" />
+        <label className="block font-bold">Where is the package now? (Optional)</label>
+        <input value={storedLocation} onChange={e => setStoredLocation(e.target.value)} placeholder="e.g. Security office" className="w-full rounded-lg border p-3" />
+      </section>
+      <h3 className="text-lg font-bold">2. Package information</h3>
+      <p className="rounded-lg bg-blue-50 p-3 text-sm">Internal tracking number is assigned automatically when saved to Supabase.</p>
+        <div>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Company *</label>
+          <select
+            value={carrier}
+            onChange={(e) => setCarrier(e.target.value)}
+            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
+          >
+            {CARRIERS.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          {carrier === 'Other' && (
+            <input
+              type="text"
+              value={customCarrier}
+              onChange={(e) => setCustomCarrier(e.target.value)}
+              required
+              placeholder="Enter custom carrier..."
+              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
+            />
+          )}
+        </div>
+
+      <details className="space-y-4 rounded-xl border p-4" open={isScanning || undefined}>
+        <summary className="cursor-pointer font-bold">Additional details (optional)</summary>
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Tracking Number / Barcode *
+          Original Tracking Number / Barcode (Optional)
         </label>
         <div className="flex gap-2.5">
           <input
             type="text"
             value={trackingNum}
             onChange={(e) => setTrackingNum(e.target.value)}
-            required
             className="flex-1 p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
             placeholder="Scan or type tracking #"
           />
@@ -883,37 +960,14 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Company *</label>
-          <select
-            value={carrier}
-            onChange={(e) => setCarrier(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-          >
-            {CARRIERS.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-          {carrier === 'Other' && (
-            <input
-              type="text"
-              value={customCarrier}
-              onChange={(e) => setCustomCarrier(e.target.value)}
-              required
-              placeholder="Enter custom carrier..."
-              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
-            />
-          )}
-        </div>
-
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Type / Service *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Type / Service (Optional)</label>
           <select
             value={carrierType}
             onChange={(e) => setCarrierType(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
+            <option value="Unknown">Unknown</option>
             {CARRIERS_TYPES.map((type) => (
               <option key={type} value={type}>{type}</option>
             ))}
@@ -929,16 +983,15 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
             />
           )}
         </div>
-      </div>
-
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Campus Building *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Building (if known)</label>
           <select
             value={building}
             onChange={(e) => setBuilding(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
+            <option value="">Unknown</option>
             {CAMPUS_BUILDINGS.map((bldg) => (
               <option key={bldg} value={bldg}>{bldg}</option>
             ))}
@@ -957,16 +1010,17 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         </div>
       </div>
 
+      </details>
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Location Found / Security Notes
+          Additional Notes (Optional)
         </label>
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           rows={2}
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="Where was the unattended package found? (Automatically tagged as unattended)"
+          placeholder="Any additional information?"
         />
       </div>
 
@@ -1019,7 +1073,7 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         {loading
           ? 'Saving Unattended Package...'
           : isOnline
-            ? 'Log Unattended Package'
+            ? 'Submit Unattended Mail Report'
             : 'Save Unattended Package Offline (Queue for Sync)'}
       </button>
     </form>

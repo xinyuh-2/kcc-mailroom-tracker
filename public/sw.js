@@ -1,72 +1,91 @@
-const CACHE_NAME = 'mailroom-shell-v1';
+const CACHE_NAME = 'mailroom-shell-v2';
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/admin']))
-  );
-  self.skipWaiting();
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
+    (async () => {
+      const keys = await caches.keys();
+
+      await Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter(
+            (key) =>
+              key.startsWith('mailroom-') &&
+              key !== CACHE_NAME
+          )
           .map((key) => caches.delete(key))
-      )
-    )
+      );
+
+      await self.clients.claim();
+    })()
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
+
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API routes or auth calls
+  // Never cache API requests
   if (url.pathname.startsWith('/api/')) return;
 
+  // Never cache Next.js server component requests
+  if (
+    request.headers.has('RSC') ||
+    url.searchParams.has('_rsc')
+  ) {
+    return;
+  }
+
+  // Always load pages directly from the network
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(async () => {
-          const cachedPage = await caches.match(request);
-          if (cachedPage) return cachedPage;
-          return (
-            (await caches.match('/')) ||
-            (await caches.match('/admin')) ||
-            new Response('Offline - open this page once while online first.', {
+      fetch(request).catch(
+        () =>
+          new Response(
+            'You are offline. Reconnect to open this page. Keep an already-open mailroom tab available for offline submissions.',
+            {
               status: 503,
-              headers: { 'Content-Type': 'text/plain' },
-            })
-          );
-        })
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+              },
+            }
+          )
+      )
     );
+
+    return;
+  }
+
+  // Cache only versioned Next.js static assets
+  if (!url.pathname.startsWith('/_next/static/')) {
     return;
   }
 
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
 
-      return cached || networkFetch;
-    })
+      try {
+        const response = await fetch(request);
+
+        if (response.ok) {
+          await cache.put(request, response.clone());
+        }
+
+        return response;
+      } catch {
+        const cached = await cache.match(request);
+
+        return cached || Response.error();
+      }
+    })()
   );
 });

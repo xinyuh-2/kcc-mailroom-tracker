@@ -1,0 +1,767 @@
+
+import type { AdminPackageRow } from '../types';
+import { formatDateTime } from '@/lib/media';
+
+import {
+  normalizeList,
+  extractSignatureRaw,
+  resolveSignedUrl,
+  resolveSignatureSource,
+  escapeHtml,
+} from './mediaUtils';
+
+export async function exportToPdf(
+  rows: AdminPackageRow[],
+  reportTitle = 'Mailroom Report'
+) {
+  const printWindow = window.open(
+    '',
+    '_blank',
+    'width=1024,height=800'
+  );
+
+  if (!printWindow) {
+    alert(
+      'Pop-up blocked. Allow pop-ups for this site to export a PDF.'
+    );
+    return;
+  }
+
+  printWindow.document.write(
+    '<html><head><title>Generating PDF...</title></head><body style="font-family:sans-serif;padding:24px;">Preparing mailroom PDF report with photos and signatures...</body></html>'
+  );
+
+  // Report statistics
+  const unattendedRows = rows.filter(
+    (p) =>
+      p.is_unattended === true ||
+      String(p.status) === 'Unattended'
+  );
+
+  const awaitingReviewCount = unattendedRows.filter(
+    (p) =>
+      (p.review_status || 'Awaiting Review') ===
+      'Awaiting Review'
+  ).length;
+
+  const reviewedCount = unattendedRows.filter(
+    (p) => p.review_status === 'Reviewed'
+  ).length;
+
+  const resolvedCount = unattendedRows.filter(
+    (p) => p.review_status === 'Resolved'
+  ).length;
+
+  try {
+    const cardsHtml = await Promise.all(
+      rows.map(async (p) => {
+        const rec = p as AdminPackageRow &
+          Record<string, unknown>;
+
+        const isUnattended =
+          p.is_unattended === true ||
+          String(p.status) === 'Unattended';
+
+        const reviewStatus =
+          p.review_status || 'Awaiting Review';
+
+        const reviewClass =
+          reviewStatus === 'Resolved'
+            ? 'resolved'
+            : reviewStatus === 'Reviewed'
+              ? 'reviewed'
+              : 'awaiting';
+
+        const rawArrival = Array.from(
+          new Set([
+            ...normalizeList(rec.photo_urls),
+            ...normalizeList(p.photo_url),
+          ])
+        );
+
+        const rawDelivery = Array.from(
+          new Set([
+            ...normalizeList(rec.delivery_photo_urls),
+            ...normalizeList(p.delivery_photo_url),
+          ])
+        );
+
+        const rawSig = extractSignatureRaw(rec);
+
+        const [arrivalUrls, deliveryUrls, sigUrl] =
+          await Promise.all([
+            Promise.all(rawArrival.map(resolveSignedUrl)),
+            Promise.all(rawDelivery.map(resolveSignedUrl)),
+            resolveSignatureSource(rawSig),
+          ]);
+
+        const arrivalImgs = arrivalUrls
+          .filter(Boolean)
+          .map(
+            (u, i) =>
+              `<img src="${escapeHtml(u)}" alt="Arrival ${i + 1}" class="thumb" />`
+          )
+          .join('');
+
+        const deliveryImgs = deliveryUrls
+          .filter(Boolean)
+          .map(
+            (u, i) =>
+              `<img src="${escapeHtml(u)}" alt="Delivery ${i + 1}" class="thumb" />`
+          )
+          .join('');
+
+        const sigImg = sigUrl
+          ? `<img src="${escapeHtml(sigUrl)}" alt="Signature" class="sig" />`
+          : '<span class="muted">No signature</span>';
+
+        return `
+          <div class="card ${isUnattended ? 'unattended-card' : ''}">
+
+            <div class="card-head">
+              <div>
+                <div class="tracking-label">
+                  Internal Tracking Number
+                </div>
+
+                <strong class="tracking-number">
+                  ${escapeHtml(p.internal_tracking_number || 'Not assigned')}
+                </strong>
+
+                <span class="badge">
+                  ${escapeHtml(p.status || 'Pending')}
+                </span>
+
+                ${
+                  isUnattended
+                    ? `<span class="badge unattended-badge">
+                         Unattended Mail
+                       </span>`
+                    : ''
+                }
+
+                <div class="muted tracking-original">
+                  Carrier Tracking #:
+                  ${escapeHtml(p.tracking_number || 'Unknown')}
+                </div>
+              </div>
+
+              <div class="muted">
+                ${escapeHtml(p.carrier || 'Unknown')}
+                ${
+                  p.carrier_type
+                    ? `(${escapeHtml(p.carrier_type)})`
+                    : ''
+                }
+              </div>
+            </div>
+
+            <div class="section-title">
+              Package Information
+            </div>
+
+            <div class="meta">
+
+              <div>
+                <strong>Recipient:</strong>
+                ${escapeHtml(p.recipient_name || 'Unknown')}
+              </div>
+
+              <div>
+                <strong>Recipient Email:</strong>
+                ${escapeHtml(p.recipient_email || 'Unknown')}
+              </div>
+
+              <div>
+                <strong>Destination Building:</strong>
+                ${escapeHtml(p.building || '—')}
+              </div>
+
+              <div>
+                <strong>Destination Room:</strong>
+                ${escapeHtml(p.room_number || '—')}
+              </div>
+
+              <div>
+                <strong>Received At:</strong>
+                ${
+                  p.received_at
+                    ? escapeHtml(formatDateTime(p.received_at))
+                    : '—'
+                }
+              </div>
+
+            <div>
+                <strong>Received By:</strong>
+                ${escapeHtml(p.received_by || '—')}
+                ${
+                    p.received_by_position
+                     ? `<div class="muted">
+                    ${escapeHtml(p.received_by_position)}
+                 </div>`
+            : ''
+        }
+    </div>
+            <div>
+                <strong>Delivered By:</strong>
+                ${escapeHtml(p.delivered_by || '—')}
+                ${
+                    p.delivered_by_position
+                ? `<div class="muted">
+           ${escapeHtml(p.delivered_by_position)}
+         </div>`
+                : ''
+            }
+            </div>
+              </div>
+
+              <div>
+                <strong>Delivered By:</strong>
+                ${escapeHtml(p.delivered_by || '—')}
+              </div>
+
+              <div>
+                <strong>Picked Up By:</strong>
+                ${escapeHtml(p.picked_up_by || '—')}
+              </div>
+
+            </div>
+
+            ${
+              isUnattended
+                ? `
+                  <div class="discovery-section">
+
+                    <div class="section-title">
+                      Security Discovery Information
+                    </div>
+
+                    <div class="meta">
+
+                      <div>
+                        <strong>Building Found:</strong>
+                        ${escapeHtml(p.found_building || '—')}
+                      </div>
+
+                      <div>
+                        <strong>Exact Found Location:</strong>
+                        ${escapeHtml(p.found_location || '—')}
+                      </div>
+
+                      <div>
+                        <strong>Stored Location:</strong>
+                        ${escapeHtml(p.stored_location || '—')}
+                      </div>
+
+                      <div>
+                        <strong>Reporting Guard:</strong>
+                        ${escapeHtml(p.received_by || '—')}
+                      </div>
+
+                    </div>
+
+                  </div>
+
+                  <div class="review-section">
+
+                    <div class="section-title">
+                      Mailroom Review Information
+                    </div>
+
+                    <div class="meta">
+
+                      <div>
+                        <strong>Review Status:</strong>
+
+                        <span class="badge ${reviewClass}">
+                          ${escapeHtml(reviewStatus)}
+                        </span>
+                      </div>
+
+                      <div>
+                        <strong>Reviewed By:</strong>
+                        ${escapeHtml(p.reviewed_by || '—')}
+                      </div>
+
+                      <div>
+                        <strong>Reviewed At:</strong>
+                        ${
+                          p.reviewed_at
+                            ? escapeHtml(
+                                formatDateTime(p.reviewed_at)
+                              )
+                            : '—'
+                        }
+                      </div>
+
+                    </div>
+
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              p.notes
+                ? `<div class="note">
+                     <strong>
+                       ${isUnattended ? 'Security Report Notes:' : 'Public Note:'}
+                     </strong>
+                     ${escapeHtml(p.notes)}
+                   </div>`
+                : ''
+            }
+
+            ${
+              p.manager_notes
+                ? `<div class="mgr-note">
+                     <strong>Manager-Only Comment:</strong>
+                     ${escapeHtml(p.manager_notes)}
+                   </div>`
+                : ''
+            }
+
+            <div class="media-grid">
+
+              <div>
+                <div class="media-title">
+                  ${isUnattended ? 'Discovery Photos' : 'Arrival Photos'}
+                  (${arrivalUrls.filter(Boolean).length})
+                </div>
+
+                <div class="thumbs">
+                  ${
+                    arrivalImgs ||
+                    '<span class="muted">None</span>'
+                  }
+                </div>
+              </div>
+
+              <div>
+                <div class="media-title">
+                  Delivery Photos
+                  (${deliveryUrls.filter(Boolean).length})
+                </div>
+
+                <div class="thumbs">
+                  ${
+                    deliveryImgs ||
+                    '<span class="muted">None</span>'
+                  }
+                </div>
+              </div>
+
+              <div>
+                <div class="media-title">
+                  Recipient Signature
+                </div>
+
+                <div class="thumbs">
+                  ${sigImg}
+                </div>
+              </div>
+
+            </div>
+
+          </div>
+        `;
+      })
+    );
+
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+
+          <title>${escapeHtml(reportTitle)}</title>
+
+          <style>
+            * {
+              box-sizing: border-box;
+            }
+
+            body {
+              font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+              color: #111827;
+              margin: 24px;
+              overflow-wrap: anywhere;
+            }
+
+            h1 {
+              font-size: 24px;
+              margin: 0 0 4px;
+            }
+
+            .sub {
+              font-size: 12px;
+              color: #4b5563;
+              margin-bottom: 14px;
+            }
+
+            .confidential {
+              font-size: 11px;
+              color: #991b1b;
+              font-weight: 700;
+              margin-bottom: 16px;
+            }
+
+            .summary-grid {
+              display: grid;
+              grid-template-columns: repeat(5, 1fr);
+              gap: 8px;
+              margin-bottom: 20px;
+            }
+
+            .summary-card {
+              border: 1px solid #d1d5db;
+              border-radius: 8px;
+              padding: 10px;
+            }
+
+            .summary-label {
+              font-size: 10px;
+              font-weight: 700;
+              color: #4b5563;
+            }
+
+            .summary-number {
+              font-size: 24px;
+              font-weight: 800;
+              margin-top: 4px;
+            }
+
+            .card {
+              border: 1px solid #d1d5db;
+              border-radius: 10px;
+              padding: 14px;
+              margin-bottom: 16px;
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
+
+            .unattended-card {
+              border-left: 4px solid #d97706;
+            }
+
+            .card-head {
+              display: flex;
+              justify-content: space-between;
+              align-items: center;
+              gap: 12px;
+              border-bottom: 1px solid #e5e7eb;
+              padding-bottom: 10px;
+              margin-bottom: 10px;
+            }
+
+            .tracking-label {
+              font-size: 10px;
+              font-weight: 700;
+              color: #6b7280;
+              text-transform: uppercase;
+            }
+
+            .tracking-number {
+              display: inline-block;
+              font-size: 17px;
+              color: #1e40af;
+              margin-top: 3px;
+            }
+
+            .tracking-original {
+              margin-top: 5px;
+            }
+
+            .badge {
+              display: inline-block;
+              font-size: 10px;
+              font-weight: 700;
+              padding: 3px 8px;
+              border-radius: 999px;
+              background: #e5e7eb;
+              margin-left: 4px;
+              margin-top: 3px;
+            }
+
+            .unattended-badge,
+            .awaiting {
+              background: #fef3c7;
+              color: #92400e;
+            }
+
+            .reviewed {
+              background: #dbeafe;
+              color: #1e40af;
+            }
+
+            .resolved {
+              background: #dcfce7;
+              color: #166534;
+            }
+
+            .section-title {
+              font-size: 12px;
+              font-weight: 800;
+              margin-bottom: 8px;
+              color: #1f2937;
+            }
+
+            .meta {
+              display: grid;
+              grid-template-columns: 1fr 1fr;
+              gap: 6px 16px;
+              font-size: 12px;
+              margin-bottom: 8px;
+            }
+
+            .discovery-section {
+              background: #fffbeb;
+              border: 1px solid #fde68a;
+              border-radius: 6px;
+              padding: 10px;
+              margin-bottom: 10px;
+            }
+
+            .review-section {
+              background: #f8fafc;
+              border: 1px solid #cbd5e1;
+              border-radius: 6px;
+              padding: 10px;
+              margin-bottom: 10px;
+            }
+
+            .note {
+              font-size: 12px;
+              background: #fffbeb;
+              border: 1px solid #fde68a;
+              padding: 8px 10px;
+              border-radius: 6px;
+              margin-bottom: 6px;
+              white-space: pre-wrap;
+            }
+
+            .mgr-note {
+              font-size: 12px;
+              background: #f5f3ff;
+              border: 1px solid #ddd6fe;
+              padding: 8px 10px;
+              border-radius: 6px;
+              margin-bottom: 10px;
+              white-space: pre-wrap;
+            }
+
+            .media-grid {
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              gap: 12px;
+              margin-top: 12px;
+            }
+
+            .media-title {
+              font-size: 11px;
+              font-weight: 700;
+              margin-bottom: 6px;
+              color: #374151;
+            }
+
+            .thumbs {
+              display: flex;
+              flex-wrap: wrap;
+              gap: 8px;
+              align-items: center;
+              min-height: 60px;
+            }
+
+            .thumb {
+              width: 110px;
+              height: 90px;
+              object-fit: contain;
+              border: 1px solid #e5e7eb;
+              border-radius: 6px;
+              background: #f9fafb;
+            }
+
+            .sig {
+              max-width: 160px;
+              max-height: 80px;
+              object-fit: contain;
+              border: 1px dashed #9ca3af;
+              border-radius: 6px;
+              padding: 4px;
+              background: #fff;
+            }
+
+            .muted {
+              color: #6b7280;
+              font-size: 12px;
+            }
+
+            .footer {
+              margin-top: 20px;
+              padding-top: 10px;
+              border-top: 1px solid #e5e7eb;
+              font-size: 10px;
+              color: #6b7280;
+              text-align: center;
+            }
+
+            @page {
+              size: letter;
+              margin: 0.5in;
+            }
+
+            @media print {
+              body {
+                margin: 0;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+              }
+
+              button {
+                display: none;
+              }
+            }
+          </style>
+        </head>
+
+        <body>
+
+          <h1>${escapeHtml(reportTitle)}</h1>
+
+          <div class="sub">
+            Generated ${escapeHtml(new Date().toLocaleString())}
+            • ${rows.length} record(s)
+          </div>
+
+          <div class="confidential">
+            CONFIDENTIAL — AUTHORIZED MAILROOM PERSONNEL ONLY
+          </div>
+
+          <div class="summary-grid">
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Total Records
+              </div>
+              <div class="summary-number">
+                ${rows.length}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Unattended Mail
+              </div>
+              <div class="summary-number">
+                ${unattendedRows.length}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Awaiting Review
+              </div>
+              <div class="summary-number" style="color:#d97706">
+                ${awaitingReviewCount}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Reviewed
+              </div>
+              <div class="summary-number" style="color:#2563eb">
+                ${reviewedCount}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Resolved
+              </div>
+              <div class="summary-number" style="color:#16a34a">
+                ${resolvedCount}
+              </div>
+            </div>
+
+          </div>
+
+          ${
+            cardsHtml.length > 0
+              ? cardsHtml.join('')
+              : '<p class="muted">No package records to display.</p>'
+          }
+
+          <div class="footer">
+            Mailroom Management System • Confidential Internal Report
+          </div>
+
+          <script>
+            window.onload = async function () {
+              const images = Array.from(document.images);
+
+              await Promise.race([
+                Promise.all(
+                  images.map(function (img) {
+                    if (img.complete) {
+                      return Promise.resolve();
+                    }
+
+                    return new Promise(function (resolve) {
+                      img.addEventListener('load', resolve, {
+                        once: true
+                      });
+
+                      img.addEventListener('error', resolve, {
+                        once: true
+                      });
+                    });
+                  })
+                ),
+
+                new Promise(function (resolve) {
+                  setTimeout(resolve, 10000);
+                })
+              ]);
+
+              const failedImages = images.filter(function (img) {
+                return !img.complete || img.naturalWidth === 0;
+              });
+
+              if (failedImages.length > 0) {
+                alert(
+                  failedImages.length +
+                  ' image(s) could not be loaded. Check the report before saving.'
+                );
+              }
+
+              setTimeout(function () {
+                window.print();
+              }, 500);
+            };
+          </script>
+
+        </body>
+      </html>
+    `;
+
+    if (printWindow.closed) {
+      return;
+    }
+
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+
+  } catch (error) {
+    console.error('PDF export failed:', error);
+
+    if (!printWindow.closed) {
+      printWindow.close();
+    }
+
+    alert(
+      'Failed to generate the PDF report. Please try again.'
+    );
+  }
+}

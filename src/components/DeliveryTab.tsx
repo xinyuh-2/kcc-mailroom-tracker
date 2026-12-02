@@ -13,6 +13,9 @@ const PENDING_DELIVERIES_KEY = 'mailroom_pending_deliveries_v1';
 const CACHED_PACKAGES_KEY = 'mailroom_cached_packages_v1';
 const CACHED_DIRECTORY_KEY = 'mailroom_cached_directory_v1';
 
+interface StaffMember { id: string; name: string; position: string; }
+type DeliveryPackage = PackageItem & { internal_tracking_number?: string | null };
+
 interface QueuedDeliveryJob {
   id: string;
   createdAt: string;
@@ -23,6 +26,8 @@ interface QueuedDeliveryJob {
   recipientEmail: string;
   recipientPosition: string | null;
   deliveredBy: string;
+  deliveredByStaffId?: string;
+  deliveredByPosition?: string;
   notes: string | null;
   signatureDataUrl: string | null;
   photoDataUrls: string[];
@@ -91,19 +96,49 @@ function writeQueuedDeliveries(jobs: QueuedDeliveryJob[]) {
 export default function DeliveryTab({ packages, directory, onSaved }: Props) {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [isOnline, setIsOnline] = useState(
-    typeof window !== 'undefined' ? window.navigator.onLine : true
-  );
+  const [isOnline, setIsOnline] = useState(true);
   const [queuedJobs, setQueuedJobs] = useState<QueuedDeliveryJob[]>([]);
 
-  const [localPackages, setLocalPackages] = useState<PackageItem[]>(packages);
+  const [localPackages, setLocalPackages] = useState<DeliveryPackage[]>(packages);
   const [localDirectory, setLocalDirectory] = useState<DirectoryEntry[]>(directory);
 
   const [deliverySearch, setDeliverySearch] = useState('');
   const [deliveryRecipient, setDeliveryRecipient] = useState('');
   const [deliveryEmail, setDeliveryEmail] = useState('');
   const [deliveryPosition, setDeliveryPosition] = useState('');
-  const [deliveredBy, setDeliveredBy] = useState('');
+  const [staffId, setStaffId] = useState('');
+  const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [staffLoading, setStaffLoading] = useState(true);
+  const [staffError, setStaffError] = useState('');
+  const selectedStaff = staff.find((member) => member.id === staffId);
+
+  async function loadStaff() {
+    if (!navigator.onLine) { setStaffLoading(false); return; }
+    setStaffLoading(true);
+    setStaffError('');
+    try {
+      const { data, error } = await supabase.from('mailroom_staff')
+        .select('id, name, position').eq('active', true).order('name');
+      if (error) throw error;
+      setStaff(data || []);
+      if (!data?.length) setStaffError('No active staff available. Sign in with an authorized account or contact a manager.');
+    } catch (error) {
+      if (navigator.onLine) setStaff([]);
+      setStaffError('Unable to load staff: ' + (error as { message?: string })?.message);
+    } finally { setStaffLoading(false); }
+  }
+
+  useEffect(() => {
+    setIsOnline(navigator.onLine);
+    void loadStaff();
+    const refresh = () => { void loadStaff(); };
+    window.addEventListener('online', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [selectedPackageIds, setSelectedPackageIds] = useState<string[]>([]);
 
@@ -285,6 +320,8 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
             recipient_email: job.recipientEmail,
             recipient_position: job.recipientPosition,
             delivered_by: job.deliveredBy,
+            delivered_by_staff_id: job.deliveredByStaffId ?? null,
+            delivered_by_position: job.deliveredByPosition ?? null,
             picked_up_by: job.pickedUpBy,
             delivered_at: job.deliveredIso,
             delivery_notes: job.notes,
@@ -339,6 +376,8 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
   async function handleDeliveryCheckout(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedStaff) { alert('Select a delivering staff member first.'); return; }
+    const deliveredBy = selectedStaff.name;
     if (selectedPackageIds.length === 0) {
       alert('Please select at least one package to deliver.');
       return;
@@ -376,6 +415,8 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         recipientEmail: deliveryEmail,
         recipientPosition: resolvedPosition,
         deliveredBy,
+        deliveredByStaffId: selectedStaff.id,
+        deliveredByPosition: selectedStaff.position,
         notes: resolvedNotes,
         signatureDataUrl,
         photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
@@ -490,6 +531,8 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         recipient_email: deliveryEmail,
         recipient_position: resolvedPosition,
         delivered_by: deliveredBy,
+        delivered_by_staff_id: selectedStaff.id,
+        delivered_by_position: selectedStaff.position,
         picked_up_by: resolvedPickedUpBy,
         delivered_at: deliveredIso,
         delivery_notes: resolvedNotes,
@@ -503,6 +546,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
       return;
     }
 
+    let emailSent = false;
     if (deliveryEmail.trim()) {
       const originalRecipientName = selectedList[0]?.recipient_name || resolvedRecipientName;
 
@@ -526,7 +570,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
       }));
 
       try {
-        await fetch('/api/send-email', {
+        const response = await fetch('/api/send-email', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -540,6 +584,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
             packages: pickedUpPackages,
           }),
         });
+        emailSent = response.ok;
       } catch (err) {
         console.error('Failed to send pickup confirmation email:', err);
       }
@@ -548,7 +593,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     setLoading(false);
     alert(
       deliveryEmail.trim()
-        ? 'Batch delivery saved and email confirmation sent!'
+        ? (emailSent ? 'Batch delivery saved and email confirmation sent!' : 'Batch delivery saved, but email confirmation failed. Do not resubmit.')
         : 'Batch delivery saved successfully!'
     );
     resetForm();
@@ -561,6 +606,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     return (
       p.recipient_name?.toLowerCase().includes(q) ||
       p.tracking_number?.toLowerCase().includes(q) ||
+      p.internal_tracking_number?.toLowerCase().includes(q) ||
       p.building?.toLowerCase().includes(q)
     );
   });
@@ -607,14 +653,14 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">Delivered By (Staff) *</label>
-          <input
-            type="text"
-            value={deliveredBy}
-            onChange={(e) => setDeliveredBy(e.target.value)}
-            required
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="Staff delivering package"
-          />
+          <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
+            <option value="">{staffLoading ? 'Loading staff...' : 'Select staff member'}</option>
+            {staff.map((member) => <option key={member.id} value={member.id}>{member.name} — {member.position}</option>)}
+          </select>
+          {staffError && <p className="text-sm text-red-700 mt-2">{staffError}</p>}
+          <button type="button" onClick={() => void loadStaff()} disabled={!isOnline || staffLoading || loading} className="text-sm text-blue-700 underline mt-2">Refresh staff roster</button>
+          <label className="block text-base font-bold text-gray-900 mt-3 mb-1.5">Staff Position (Auto-filled)</label>
+          <input readOnly value={selectedStaff?.position || ''} placeholder="Select staff first" className="w-full p-3 border-2 border-gray-300 rounded-lg bg-gray-100 font-semibold" />
         </div>
       </div>
 
@@ -639,7 +685,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
           type="text"
           value={deliverySearch}
           onChange={(e) => setDeliverySearch(e.target.value)}
-          placeholder="Search by recipient, building, or tracking #..."
+          placeholder="Search recipient, building, carrier or internal tracking #..."
           className="mb-3 w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-gray-50 focus:outline-none"
         />
         <div className="max-h-64 overflow-y-auto border-2 border-gray-300 p-3.5 rounded-xl space-y-3 bg-gray-50/50">
@@ -671,6 +717,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
                     {pkg.building} {pkg.room_number ? `Rm ${pkg.room_number}` : ''} •{' '}
                     <span className="font-mono font-bold text-gray-900">{pkg.tracking_number}</span> ({pkg.carrier} {pkg.carrier_type ? `/ ${pkg.carrier_type}` : ''})
                   </div>
+                  {pkg.internal_tracking_number && <div className="text-sm font-bold text-blue-800">Internal: {pkg.internal_tracking_number}</div>}
                   {pkg.notes && (
                     <div className="text-sm font-bold text-amber-800 mt-1">Note: {pkg.notes}</div>
                   )}
@@ -746,7 +793,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
           <div>
             <label className="block text-base font-bold text-gray-900 mb-1.5">
-              Position
+              Pickup Person’s Position
             </label>
             <select
               value={deliveryPosition}
@@ -808,7 +855,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
       <button
         type="submit"
-        disabled={loading}
+        disabled={loading || syncing || staffLoading || !selectedStaff}
         className="w-full bg-green-700 hover:bg-green-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading

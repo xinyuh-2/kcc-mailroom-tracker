@@ -51,6 +51,8 @@ const MAX_INTAKE_PHOTOS = 4;
 const PENDING_INTAKES_KEY = 'mailroom_pending_intakes_v1';
 const CACHED_INTAKE_DIR_KEY = 'mailroom_cached_directory_v1';
 
+interface StaffMember { id: string; name: string; position: string; }
+
 interface QueuedIntakeJob {
   id: string;
   createdAt: string;
@@ -61,6 +63,8 @@ interface QueuedIntakeJob {
   building: string;
   roomNumber: string;
   receivedBy: string;
+  receivedByStaffId?: string;
+  receivedByPosition?: string;
   carrier: string;
   carrierType: string;
   notes: string;
@@ -136,7 +140,35 @@ export default function IntakeTab({ directory, onSaved }: Props) {
   const [recipientEmail, setRecipientEmail] = useState('');
   const [building, setBuilding] = useState('Iliahi');
   const [roomNumber, setRoomNumber] = useState('');
-  const [receivedBy, setReceivedBy] = useState('');
+  const [staffId, setStaffId] = useState('');
+  const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [staffLoading, setStaffLoading] = useState(true);
+  const [staffError, setStaffError] = useState('');
+  const [lastInternalNumber, setLastInternalNumber] = useState('');
+  const selectedStaff = staff.find((member) => member.id === staffId);
+
+  async function loadStaff() {
+    setStaffLoading(true);
+    setStaffError('');
+    try {
+      const { data, error } = await supabase.from('mailroom_staff')
+        .select('id, name, position').eq('active', true).order('name');
+      if (error) throw error;
+      setStaff(data || []);
+      if (!data?.length) setStaffError('No active staff available. Sign in with an authorized account or contact a manager.');
+    } catch (error) {
+      setStaffError('Unable to load staff: ' + (error as { message?: string })?.message);
+    } finally {
+      setStaffLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadStaff();
+    const refresh = () => { void loadStaff(); };
+    window.addEventListener('online', refresh);
+    return () => window.removeEventListener('online', refresh);
+  }, []);
 
   const [carrier, setCarrier] = useState('Amazon');
   const [customCarrier, setCustomCarrier] = useState('');
@@ -394,6 +426,8 @@ export default function IntakeTab({ directory, onSaved }: Props) {
             building: job.building,
             room_number: job.roomNumber,
             received_by: job.receivedBy,
+            received_by_staff_id: job.receivedByStaffId ?? null,
+            received_by_position: job.receivedByPosition ?? null,
             picked_up_by: null,
             carrier: job.carrier,
             carrier_type: job.carrierType,
@@ -408,7 +442,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         if (insertError) throw insertError;
 
         if (job.directoryEntry) {
-          await saveToDirectory(job.directoryEntry);
+          try { await saveToDirectory(job.directoryEntry); } catch (err) { console.error("Package saved; directory update failed:", err); }
         }
 
         if (job.emailPayload) {
@@ -457,7 +491,10 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
   async function handleIntake(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedStaff) { alert("Select a receiving staff member first."); return; }
     setLoading(true);
+    setLastInternalNumber('');
+    try {
 
     const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
     const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
@@ -483,7 +520,9 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         recipientEmail,
         building,
         roomNumber,
-        receivedBy,
+        receivedBy: selectedStaff.name,
+        receivedByStaffId: selectedStaff.id,
+        receivedByPosition: selectedStaff.position,
         carrier: finalCarrier,
         carrierType: finalCarrierType,
         notes,
@@ -550,14 +589,16 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
     const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
 
-    const { error } = await supabase.from('packages').insert([
+    const { data: savedPackage, error } = await supabase.from('packages').insert([
       {
         tracking_number: trackingNum,
         recipient_name: recipient,
         recipient_email: recipientEmail,
         building,
         room_number: roomNumber,
-        received_by: receivedBy,
+        received_by: selectedStaff.name,
+        received_by_staff_id: selectedStaff.id,
+        received_by_position: selectedStaff.position,
         picked_up_by: null,
         carrier: finalCarrier,
         carrier_type: finalCarrierType,
@@ -567,7 +608,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         received_at: nowIso,
         status: 'Pending',
       },
-    ]);
+    ]).select('internal_tracking_number').single();
 
     if (error) {
       alert('Error saving package: ' + error.message);
@@ -575,15 +616,18 @@ export default function IntakeTab({ directory, onSaved }: Props) {
       return;
     }
 
+    setLastInternalNumber(savedPackage?.internal_tracking_number || '');
     if (recipientEmail.trim()) {
+      try {
       await saveToDirectory({
         name: recipient,
         email: recipientEmail,
         building,
         room_number: roomNumber,
       });
+      } catch (err) { console.error('Package saved; directory update failed:', err); }
       try {
-        await fetch('/api/send-email', {
+        const response = await fetch('/api/send-email', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -603,15 +647,20 @@ export default function IntakeTab({ directory, onSaved }: Props) {
             ],
           }),
         });
+        if (!response.ok) throw new Error('Email request failed');
       } catch (err) {
+        alert('Package saved, but email failed. Do not resubmit.');
         console.error('Failed to send intake email:', err);
       }
     }
 
     setLoading(false);
     resetForm();
-    await onSaved();
-    alert('Package logged successfully!');
+    try { await onSaved(); } catch (err) { console.error('Package saved; refresh failed:', err); }
+    alert('Package logged successfully! Internal tracking: ' + (savedPackage?.internal_tracking_number || 'Not returned'));
+    } catch (err) {
+      alert('Intake could not complete: ' + ((err as { message?: string })?.message || String(err)));
+    } finally { setLoading(false); }
   }
 
   return (
@@ -649,7 +698,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Tracking Number / Barcode *
+          Carrier Tracking Number / Barcode *
         </label>
         <div className="flex gap-2.5">
           <input
@@ -730,6 +779,11 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         )}
       </div>
 
+      <div className="bg-gray-50 border rounded-lg p-3">
+        <p className="font-bold text-gray-900">Internal Tracking Number</p>
+        <p className="text-sm text-gray-600">Generated automatically when saved to Supabase.</p>
+        {lastInternalNumber && <p className="font-bold text-blue-700 mt-1">Last saved: {lastInternalNumber}</p>}
+      </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Name</label>
@@ -839,16 +893,20 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         </div>
       </div>
 
-      <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">Received By (Staff) *</label>
-        <input
-          type="text"
-          value={receivedBy}
-          onChange={(e) => setReceivedBy(e.target.value)}
-          required
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="Your name or initials"
-        />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        <div>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">Received By (Staff) *</label>
+          <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
+            <option value="">{staffLoading ? 'Loading staff...' : 'Select staff member'}</option>
+            {staff.map((member) => <option key={member.id} value={member.id}>{member.name} — {member.position}</option>)}
+          </select>
+          {staffError && <p className="text-sm text-red-700 mt-2">{staffError}</p>}
+          <button type="button" onClick={() => void loadStaff()} disabled={!isOnline || staffLoading || loading} className="text-sm text-blue-700 underline mt-2">Refresh staff roster</button>
+        </div>
+        <div>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">Staff Position (Auto-filled)</label>
+          <input readOnly value={selectedStaff?.position || ''} placeholder="Select staff first" className="w-full p-3 border-2 border-gray-300 rounded-lg bg-gray-100 font-semibold" />
+        </div>
       </div>
 
       <div>
@@ -905,7 +963,7 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
       <button
         type="submit"
-        disabled={loading}
+        disabled={loading || staffLoading || !selectedStaff}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading

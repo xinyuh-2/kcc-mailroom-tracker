@@ -1,0 +1,690 @@
+'use client';
+
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useCallback,
+} from 'react';
+
+import type { FormEvent } from 'react';
+
+import { supabase } from '@/lib/supabase';
+
+import type { DirectoryEntry } from '@/types/mailroom';
+
+import type {
+  AdminPackageRow,
+  PackageStatus,
+  StatusFilter,
+  MediaModalState,
+} from '../types';
+
+import {
+  normalizeList,
+  extractSignatureRaw,
+  resolveSignedUrl,
+  resolveSignatureSource,
+} from '../utils/mediaUtils';
+
+export function useAdminPackages(unlocked: boolean) {
+
+  // ==========================================
+  // STATE
+  // ==========================================
+
+  const [packages, setPackages] = useState<AdminPackageRow[]>([]);
+  const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Search and filtering
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] =
+    useState<StatusFilter>('All');
+
+  // Selection and bulk operations
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingBulk, setDeletingBulk] = useState(false);
+  const [updatingBulkStatus, setUpdatingBulkStatus] = useState(false);
+  const [updatingRowId, setUpdatingRowId] =
+    useState<string | null>(null);
+
+  // Editing
+  const [editingPkg, setEditingPkg] =
+    useState<AdminPackageRow | null>(null);
+
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [reviewingPkg, setReviewingPkg] =
+    useState<AdminPackageRow | null>(null);
+  const [savingReview, setSavingReview] = useState(false);
+
+  // Media modal
+  const [mediaModal, setMediaModal] =
+    useState<MediaModalState | null>(null);
+
+
+  // ==========================================
+  // LOAD DATABASE RECORDS
+  // ==========================================
+
+  const loadAllData = useCallback(async () => {
+    setLoading(true);
+
+    const [pkgRes, delRes, dirRes] = await Promise.all([
+      supabase
+        .from('packages')
+        .select('*')
+        .order('received_at', { ascending: false }),
+
+      supabase
+        .from('deliveries')
+        .select('id, signature_url, photo_url, photo_urls'),
+
+      supabase
+        .from('recipient_directory')
+        .select('*')
+        .order('name', { ascending: true }),
+    ]);
+
+    if (pkgRes.error) {
+      console.error('Packages:', pkgRes.error);
+    }
+
+    if (delRes.error) {
+      console.error('Deliveries:', delRes.error);
+    }
+
+    if (dirRes.error) {
+      console.error('Directory error:', dirRes.error.message);
+    }
+
+    const deliveryById = new Map<
+      string,
+      {
+        signature_url: string | null;
+        photo_url: string | null;
+        photo_urls: string[];
+      }
+    >();
+
+    for (const del of delRes.data || []) {
+      if (del.id) {
+        const delUrls =
+          Array.isArray(del.photo_urls) &&
+          del.photo_urls.length > 0
+            ? del.photo_urls
+            : del.photo_url
+              ? [del.photo_url]
+              : [];
+
+        deliveryById.set(del.id, {
+          signature_url: del.signature_url ?? null,
+          photo_url: delUrls[0] ?? del.photo_url ?? null,
+          photo_urls: delUrls,
+        });
+      }
+    }
+
+    const mergedPackages: AdminPackageRow[] =
+      (pkgRes.data || []).map((pkg) => {
+
+        const linkedDelivery = pkg.delivery_id
+          ? deliveryById.get(pkg.delivery_id)
+          : undefined;
+
+        const intakeUrls =
+          Array.isArray(pkg.photo_urls) &&
+          pkg.photo_urls.length > 0
+            ? pkg.photo_urls
+            : pkg.photo_url
+              ? [pkg.photo_url]
+              : [];
+
+        const deliveryUrls =
+          Array.isArray(pkg.delivery_photo_urls) &&
+          pkg.delivery_photo_urls.length > 0
+            ? pkg.delivery_photo_urls
+            : linkedDelivery?.photo_urls?.length
+              ? linkedDelivery.photo_urls
+              : pkg.delivery_photo_url
+                ? [pkg.delivery_photo_url]
+                : linkedDelivery?.photo_url
+                  ? [linkedDelivery.photo_url]
+                  : [];
+
+        return {
+          ...pkg,
+
+          photo_url:
+            intakeUrls[0] ?? pkg.photo_url ?? null,
+
+          photo_urls: intakeUrls,
+
+          signature_url:
+            pkg.signature_url ||
+            linkedDelivery?.signature_url ||
+            null,
+
+          delivery_photo_url:
+            deliveryUrls[0] ??
+            linkedDelivery?.photo_url ??
+            null,
+
+          delivery_photo_urls: deliveryUrls,
+
+          manager_notes: pkg.manager_notes ?? '',
+        };
+      });
+
+    setPackages(mergedPackages);
+
+    setSelectedIds((prev) =>
+      prev.filter((id) =>
+        mergedPackages.some((p) => String(p.id) === id)
+      )
+    );
+
+    if (dirRes.data) {
+      setDirectory(dirRes.data as DirectoryEntry[]);
+    }
+
+    setLoading(false);
+  }, []);
+
+
+  // Load records after manager unlocks the dashboard
+  useEffect(() => {
+    if (unlocked) {
+      void loadAllData();
+    }
+  }, [unlocked, loadAllData]);
+
+
+  // ==========================================
+  // SEARCH AND FILTERING
+  // ==========================================
+
+  const filteredPackages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+
+    return packages.filter((p) => {
+
+      const matchesStatus =
+        statusFilter === 'All' ||
+        p.status === statusFilter;
+
+      if (!q) {
+        return matchesStatus;
+      }
+
+      const pickedUpBy =
+        typeof p.picked_up_by === 'string'
+          ? p.picked_up_by
+          : '';
+
+      const managerComment =
+        typeof p.manager_notes === 'string'
+          ? p.manager_notes
+          : '';
+
+      const matchesSearch =
+        p.internal_tracking_number?.toLowerCase().includes(q) ||
+        p.found_building?.toLowerCase().includes(q) ||
+        p.found_location?.toLowerCase().includes(q) ||
+        p.stored_location?.toLowerCase().includes(q) ||
+        p.reviewed_by?.toLowerCase().includes(q) ||
+        p.review_status?.toLowerCase().includes(q) ||
+        p.tracking_number?.toLowerCase().includes(q) ||
+        p.recipient_name?.toLowerCase().includes(q) ||
+        p.recipient_email?.toLowerCase().includes(q) ||
+        p.building?.toLowerCase().includes(q) ||
+        p.room_number?.toLowerCase().includes(q) ||
+        p.carrier?.toLowerCase().includes(q) ||
+        p.received_by?.toLowerCase().includes(q) ||
+        p.delivered_by?.toLowerCase().includes(q) ||
+        pickedUpBy.toLowerCase().includes(q) ||
+        managerComment.toLowerCase().includes(q);
+
+      return matchesStatus && matchesSearch;
+    });
+  }, [packages, search, statusFilter]);
+
+
+  // ==========================================
+  // PACKAGE SELECTION
+  // ==========================================
+
+  const filteredIds = useMemo(
+    () => filteredPackages.map((p) => String(p.id)),
+    [filteredPackages]
+  );
+
+  const allFilteredSelected =
+    filteredIds.length > 0 &&
+    filteredIds.every((id) => selectedIds.includes(id));
+
+  const selectedPackages = useMemo(
+    () =>
+      packages.filter((p) =>
+        selectedIds.includes(String(p.id))
+      ),
+    [packages, selectedIds]
+  );
+
+  function toggleRowSelection(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id)
+        ? prev.filter((item) => item !== id)
+        : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) =>
+        prev.filter((id) => !filteredIds.includes(id))
+      );
+    } else {
+      setSelectedIds((prev) =>
+        Array.from(new Set([...prev, ...filteredIds]))
+      );
+    }
+  }
+
+  // ==========================================
+  // INDIVIDUAL STATUS UPDATE
+  // ==========================================
+
+  async function handleQuickStatusChange(
+    pkg: AdminPackageRow,
+    nextStatus: PackageStatus
+  ) {
+    if (pkg.status === nextStatus) {
+      return;
+    }
+
+    const rowId = String(pkg.id);
+
+    setUpdatingRowId(rowId);
+
+    const payload: Record<string, unknown> = {
+      status: nextStatus,
+
+      delivered_at:
+        nextStatus === 'Delivered'
+          ? pkg.delivered_at || new Date().toISOString()
+          : null,
+    };
+
+    const { error, count } = await supabase
+      .from('packages')
+      .update(payload, { count: 'exact' })
+      .eq('id', pkg.id);
+
+    setUpdatingRowId(null);
+
+    if (error) {
+      alert('Failed to update status: ' + error.message);
+      return;
+    }
+
+    if (count === 0) {
+      alert(
+        'Status update did not affect any rows. Check your Supabase RLS UPDATE policy on the packages table.'
+      );
+      return;
+    }
+
+    await loadAllData();
+  }
+
+
+  // ==========================================
+  // BULK STATUS UPDATE
+  // ==========================================
+
+  async function handleBulkStatusUpdate(
+    nextStatus: PackageStatus
+  ) {
+    if (selectedIds.length === 0) {
+      return;
+    }
+
+    setUpdatingBulkStatus(true);
+
+    const payload: Record<string, unknown> = {
+      status: nextStatus,
+
+      delivered_at:
+        nextStatus === 'Delivered'
+          ? new Date().toISOString()
+          : null,
+    };
+
+    const { error, count } = await supabase
+      .from('packages')
+      .update(payload, { count: 'exact' })
+      .in('id', selectedIds);
+
+    setUpdatingBulkStatus(false);
+
+    if (error) {
+      alert('Bulk status update failed: ' + error.message);
+      return;
+    }
+
+    if (count === 0) {
+      alert(
+        'No rows were updated. Check your Supabase RLS UPDATE policy on the packages table.'
+      );
+      return;
+    }
+
+    await loadAllData();
+  }
+
+  // ==========================================
+  // OPEN PACKAGE MEDIA
+  // ==========================================
+
+  async function openPackageMedia(
+    pkg: AdminPackageRow
+  ) {
+    const rec =
+      pkg as AdminPackageRow & Record<string, unknown>;
+
+    const rawArrival = Array.from(
+      new Set([
+        ...normalizeList(rec.photo_urls),
+        ...normalizeList(pkg.photo_url),
+      ])
+    );
+
+    const rawDelivery = Array.from(
+      new Set([
+        ...normalizeList(rec.delivery_photo_urls),
+        ...normalizeList(pkg.delivery_photo_url),
+      ])
+    );
+
+    const [arrivalImageUrls, deliveryImageUrls] =
+      await Promise.all([
+        Promise.all(rawArrival.map(resolveSignedUrl)),
+        Promise.all(rawDelivery.map(resolveSignedUrl)),
+      ]);
+
+    const rawSig = extractSignatureRaw(rec);
+
+    const resolvedSig =
+      await resolveSignatureSource(rawSig);
+
+    setMediaModal({
+      title: `Package #${pkg.internal_tracking_number || pkg.tracking_number}`,
+
+      subtitle: `${pkg.recipient_name || 'Unknown'} • ${pkg.building || ''} ${pkg.room_number || ''}`,
+
+      arrivalImageUrls:
+        arrivalImageUrls.filter(Boolean),
+
+      deliveryImageUrls:
+        deliveryImageUrls.filter(Boolean),
+
+      signatureUrl: resolvedSig || null,
+    });
+  }
+
+
+  // ==========================================
+  // SAVE PACKAGE EDIT
+  // ==========================================
+
+  async function handleSaveEdit(
+    e: FormEvent<HTMLFormElement>
+  ) {
+    e.preventDefault();
+
+    if (!editingPkg) {
+      return;
+    }
+
+    setSavingEdit(true);
+
+    const { error } = await supabase
+      .from('packages')
+      .update({
+        tracking_number: editingPkg.tracking_number,
+        recipient_name: editingPkg.recipient_name,
+        recipient_email: editingPkg.recipient_email,
+        building: editingPkg.building,
+        room_number: editingPkg.room_number,
+        carrier: editingPkg.carrier,
+        carrier_type: editingPkg.carrier_type,
+        received_by: editingPkg.received_by,
+        delivered_by: editingPkg.delivered_by || null,
+        picked_up_by: editingPkg.picked_up_by || null,
+        status: editingPkg.status,
+
+        delivered_at:
+          editingPkg.status === 'Delivered'
+            ? editingPkg.delivered_at ||
+              new Date().toISOString()
+            : null,
+
+        notes: editingPkg.notes,
+        manager_notes: editingPkg.manager_notes || null,
+      })
+      .eq('id', editingPkg.id);
+
+    setSavingEdit(false);
+
+    if (error) {
+      alert('Failed to update record: ' + error.message);
+      return;
+    }
+
+    setEditingPkg(null);
+
+    await loadAllData();
+  }
+
+
+  // ==========================================
+  // SAVE UNATTENDED MAIL REVIEW
+  // ==========================================
+
+  async function handleSaveReview() {
+    if (!reviewingPkg || savingReview) return;
+
+    const pkg = reviewingPkg;
+    const reviewStatus = pkg.review_status || 'Awaiting Review';
+    const reviewer = pkg.reviewed_by?.trim() || '';
+    const completedReview = reviewStatus !== 'Awaiting Review';
+
+    if (completedReview && !reviewer) {
+      alert('Please enter the reviewing staff member’s name.');
+      return;
+    }
+
+    if (pkg.recipient_email?.trim() &&
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pkg.recipient_email.trim())) {
+      alert('Please enter a valid recipient email address.');
+      return;
+    }
+
+    setSavingReview(true);
+    try {
+      const { error, count } = await supabase
+        .from('packages')
+        .update({
+          tracking_number: pkg.tracking_number?.trim() || '',
+          carrier: pkg.carrier || 'Unknown',
+          carrier_type: pkg.carrier_type || '',
+          recipient_name: pkg.recipient_name || '',
+          recipient_email: pkg.recipient_email?.trim() || '',
+          building: pkg.building || '',
+          room_number: pkg.room_number || '',
+          found_building: pkg.found_building?.trim() || null,
+          found_location: pkg.found_location?.trim() || null,
+          stored_location: pkg.stored_location?.trim() || null,
+          manager_notes: pkg.manager_notes || null,
+          review_status: reviewStatus,
+          reviewed_by: completedReview ? reviewer : null,
+          reviewed_at: completedReview ? new Date().toISOString() : null,
+        }, { count: 'exact' })
+        .eq('id', pkg.id)
+        .or('is_unattended.eq.true,status.eq.Unattended');
+
+      if (error) throw error;
+      if (count !== 1) {
+        alert('Review was not confirmed saved. Check the package and Supabase UPDATE policy.');
+        return;
+      }
+
+      setReviewingPkg(null);
+      await loadAllData();
+    } catch (error) {
+      console.error('Review save failed:', error);
+      alert('Review update or refresh failed. Check the record before retrying.');
+    } finally {
+      setSavingReview(false);
+    }
+  }
+
+  // ==========================================
+  // DELETE INDIVIDUAL PACKAGE
+  // ==========================================
+
+  async function handleDeletePackage(
+    pkg: AdminPackageRow
+  ) {
+    const confirmed = window.confirm(
+      `Delete package ${pkg.tracking_number} for ${pkg.recipient_name}? This cannot be undone.`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    const { error, count } = await supabase
+      .from('packages')
+      .delete({ count: 'exact' })
+      .eq('id', pkg.id);
+
+    if (error) {
+      alert('Delete failed: ' + error.message);
+      return;
+    }
+
+    if (count === 0) {
+      alert(
+        'Delete did not remove any rows. Check your Supabase RLS DELETE policy on the packages table.'
+      );
+      return;
+    }
+
+    setSelectedIds((prev) =>
+      prev.filter((id) => id !== String(pkg.id))
+    );
+
+    await loadAllData();
+  }
+
+  // ==========================================
+  // BULK DELETE
+  // ==========================================
+
+  async function handleBulkDelete() {
+    if (selectedIds.length === 0) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Delete ${selectedIds.length} selected package record(s)? This cannot be undone.`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setDeletingBulk(true);
+
+    const { error, count } = await supabase
+      .from('packages')
+      .delete({ count: 'exact' })
+      .in('id', selectedIds);
+
+    setDeletingBulk(false);
+
+    if (error) {
+      alert('Bulk delete failed: ' + error.message);
+      return;
+    }
+
+    if (count === 0) {
+      alert(
+        'No rows were deleted. Check your Supabase RLS DELETE policy on the packages table.'
+      );
+      return;
+    }
+
+    setSelectedIds([]);
+
+    await loadAllData();
+  }
+
+
+  // ==========================================
+  // EXPOSE STATE AND FUNCTIONS
+  // ==========================================
+
+  return {
+    // Database records
+    packages,
+    directory,
+    loading,
+    loadAllData,
+
+    // Search and filtering
+    search,
+    setSearch,
+    statusFilter,
+    setStatusFilter,
+    filteredPackages,
+
+    // Selection
+    selectedIds,
+    selectedPackages,
+    allFilteredSelected,
+    toggleRowSelection,
+    toggleSelectAllFiltered,
+
+    // Status updates
+    updatingRowId,
+    updatingBulkStatus,
+    handleQuickStatusChange,
+    handleBulkStatusUpdate,
+
+    // Deletion
+    deletingBulk,
+    handleDeletePackage,
+    handleBulkDelete,
+
+    // Editing
+    editingPkg,
+    setEditingPkg,
+    savingEdit,
+    handleSaveEdit,
+
+    // Unattended mail review
+    reviewingPkg,
+    setReviewingPkg,
+    savingReview,
+    handleSaveReview,
+
+    // Media
+    mediaModal,
+    setMediaModal,
+    openPackageMedia,
+  };
+}

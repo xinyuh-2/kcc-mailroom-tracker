@@ -21,7 +21,7 @@ export interface PackageItem {
   delivery_id?: string | null;
   received_at?: string | null;
   delivered_at?: string | null;
-  status: 'Pending' | 'Delivered';
+  status: 'Pending' | 'Delivered'|'Unattended';
 }
 
 export interface DirectoryEntry {
