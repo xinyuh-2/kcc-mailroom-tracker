@@ -27,6 +27,11 @@ import UnattendedReviewModal from './components/UnattendedReviewModal';
 import { useAdminPackages } from './hooks/useAdminPackages';
 import type { AdminView } from './types';
 
+import DataRetentionTab from './components/DataRetentionTab';
+import FormConfigurationTab from './components/FormConfigurationTab';
+import ExternalPickupTab from '@/components/ExternalPickupTab';
+import ExternalPickupRecords from './components/ExternalPickupRecords';
+
 export default function AdminDashboardPage() {
 
 const [unlocked, setUnlocked] = useState(false);
@@ -36,6 +41,9 @@ const [signingOut, setSigningOut] = useState(false);
 
   const [activeView, setActiveView] =
     useState<AdminView>('records');
+
+  const [externalPickupView, setExternalPickupView] =
+  useState<'form' | 'records'>('form');
 
   const admin = useAdminPackages(unlocked);
 
@@ -215,6 +223,8 @@ async function handleSignOut() {
           filteredPackages={admin.filteredPackages}
         />
 
+        {activeView === 'data-retention' && <DataRetentionTab />}
+
         {/* Package Intake Tab */}
         {activeView === 'intake' && (
           <IntakeTab
@@ -222,6 +232,10 @@ async function handleSignOut() {
             onSaved={admin.loadAllData}
           />
         )}
+
+        {activeView === 'form-config' && (
+  <FormConfigurationTab />
+)}
 
         {/* Package Delivery Tab */}
         {activeView === 'delivery' && (
@@ -231,7 +245,49 @@ async function handleSignOut() {
             onSaved={admin.loadAllData}
           />
         )}
+{/* External Package Pickup Tab */}
+{activeView === 'external-pickup' && (
+  <div className="space-y-4">
 
+    <div className="flex flex-wrap gap-2 rounded-xl border bg-white p-4">
+
+      <button
+        type="button"
+        onClick={() => setExternalPickupView('form')}
+        className={`rounded-lg px-4 py-2 font-bold text-sm ${
+          externalPickupView === 'form'
+            ? 'bg-blue-700 text-white'
+            : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+        }`}
+      >
+        + New Pickup
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setExternalPickupView('records')}
+        className={`rounded-lg px-4 py-2 font-bold text-sm ${
+          externalPickupView === 'records'
+            ? 'bg-blue-700 text-white'
+            : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+        }`}
+      >
+        Pickup Records
+      </button>
+
+    </div>
+
+    {externalPickupView === 'form' && (
+      <ExternalPickupTab onSaved={admin.loadAllData} />
+    )}
+
+    {externalPickupView === 'records' && (
+      <ExternalPickupRecords />
+    )}
+
+  </div>
+)}
+        
         {/* Mailroom Staff Management Tab */}
         {activeView === 'staff' && (
           <StaffManager />
@@ -264,12 +320,36 @@ async function handleSignOut() {
         {activeView === 'records' && (
 
           <RecordsTab
-            packages={admin.packages}
-            search={admin.search}
-            setSearch={admin.setSearch}
-            statusFilter={admin.statusFilter}
-            setStatusFilter={admin.setStatusFilter}
-          >
+  packages={admin.packages}
+  calendarPackages={admin.calendarPackages}
+  filteredPackages={admin.filteredPackages}
+
+  search={admin.search}
+  setSearch={admin.setSearch}
+
+  statusFilter={admin.statusFilter}
+  setStatusFilter={admin.setStatusFilter}
+
+  dateField={admin.dateField}
+  setDateField={admin.setDateField}
+
+  selectedDate={admin.selectedDate}
+  setSelectedDate={admin.setSelectedDate}
+
+  selectedMonth={admin.selectedMonth}
+  setSelectedMonth={admin.setSelectedMonth}
+
+  startDate={admin.startDate}
+  setStartDate={admin.setStartDate}
+
+  endDate={admin.endDate}
+  setEndDate={admin.setEndDate}
+
+  sortOrder={admin.sortOrder}
+  setSortOrder={admin.setSortOrder}
+
+  clearDateFilters={admin.clearDateFilters}
+>
 
             {/* Bulk Package Actions */}
             <BulkActions

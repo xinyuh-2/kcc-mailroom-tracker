@@ -7,6 +7,7 @@ import type {
 } from '../types';
 
 import { exportToCsv } from '../utils/exportCsv';
+import { exportToPdf } from '../utils/exportPdf';
 
 interface BulkActionsProps {
   selectedIds: string[];
@@ -30,7 +31,8 @@ export default function BulkActions({
   handleBulkDelete,
 }: BulkActionsProps) {
 
-  // Hide toolbar when no records are selected
+  const selectedCount = selectedPackages.length;
+
   if (selectedIds.length === 0) {
     return null;
   }
@@ -40,15 +42,45 @@ export default function BulkActions({
 
       {/* Selected Record Count */}
       <span className="text-sm font-bold text-blue-950">
-        {selectedIds.length} record(s) selected
+        {selectedCount} record(s) selected
       </span>
 
       <div className="flex flex-wrap gap-2">
 
+        {/* Export Selected PDF */}
+        <button
+          type="button"
+          disabled={selectedCount === 0}
+          onClick={() =>
+            void exportToPdf(
+              selectedPackages,
+              'Selected Mailroom Package Records'
+            )
+          }
+          className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
+        >
+          Export PDF ({selectedCount})
+        </button>
+
+        {/* Export Selected CSV */}
+        <button
+          type="button"
+          disabled={selectedCount === 0}
+          onClick={() =>
+            void exportToCsv(
+              selectedPackages,
+              'mailroom-selected-export'
+            )
+          }
+          className="px-3 py-1.5 rounded-lg bg-gray-900 hover:bg-black disabled:opacity-50 text-white text-xs font-bold"
+        >
+          Export CSV ({selectedCount})
+        </button>
+
         {/* Mark Selected Packages Pending */}
         <button
           type="button"
-          disabled={updatingBulkStatus}
+          disabled={updatingBulkStatus || deletingBulk}
           onClick={() =>
             void handleBulkStatusUpdate('Pending')
           }
@@ -60,7 +92,7 @@ export default function BulkActions({
         {/* Mark Selected Packages Delivered */}
         <button
           type="button"
-          disabled={updatingBulkStatus}
+          disabled={updatingBulkStatus || deletingBulk}
           onClick={() =>
             void handleBulkStatusUpdate('Delivered')
           }
@@ -69,24 +101,10 @@ export default function BulkActions({
           Mark Delivered
         </button>
 
-        {/* Export Selected Records */}
-        <button
-          type="button"
-          onClick={() =>
-            void exportToCsv(
-              selectedPackages,
-              'mailroom-selected-export'
-            )
-          }
-          className="px-3 py-1.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold"
-        >
-          Export Selected CSV
-        </button>
-
         {/* Delete Selected Records */}
         <button
           type="button"
-          disabled={deletingBulk}
+          disabled={deletingBulk || updatingBulkStatus}
           onClick={() =>
             void handleBulkDelete()
           }

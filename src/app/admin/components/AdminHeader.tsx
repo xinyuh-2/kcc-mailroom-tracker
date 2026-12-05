@@ -102,6 +102,18 @@ export default function AdminHeader({
         >
           Delivery / Release Tab
         </button>
+        {/* External Package Pickup */}
+<button
+  type="button"
+  onClick={() => setActiveView('external-pickup')}
+  className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
+    activeView === 'external-pickup'
+      ? 'bg-blue-700 text-white'
+      : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+  }`}
+>
+  External Pickup
+</button>
 
         {/* Mailroom Staff Management */}
         <button
@@ -161,6 +173,24 @@ export default function AdminHeader({
               {awaitingReviewCount}
             </span>
           )}
+        </button>
+
+        {/* Form Configuration */}
+        <button
+          type="button"
+          onClick={() => setActiveView('form-config')}
+          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
+            activeView === 'form-config'
+              ? 'bg-slate-700 text-white'
+              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+          }`}
+        >
+          Form Configuration
+        </button>
+
+        <button type="button" onClick={() => setActiveView('data-retention')}
+          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView === 'data-retention' ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>
+          Data Retention
         </button>
 
         {/* CSV Export */}

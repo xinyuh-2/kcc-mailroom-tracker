@@ -21,6 +21,10 @@ export interface PackageItem {
   delivery_id?: string | null;
   received_at?: string | null;
   delivered_at?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  recoverable_until?: string | null;
+  deletion_schedule_id?: string | null;
   status: 'Pending' | 'Delivered'|'Unattended';
 }
 

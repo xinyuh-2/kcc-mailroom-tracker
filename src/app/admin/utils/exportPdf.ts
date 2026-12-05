@@ -1,6 +1,6 @@
 
 import type { AdminPackageRow } from '../types';
-import { formatDateTime } from '@/lib/media';
+import { supabase } from '@/lib/supabase';
 
 import {
   normalizeList,
@@ -9,6 +9,45 @@ import {
   resolveSignatureSource,
   escapeHtml,
 } from './mediaUtils';
+
+
+// Use campus time regardless of the browser's time zone.
+function formatHst(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString('en-US', {
+    timeZone: 'Pacific/Honolulu', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: 'numeric', minute: '2-digit', second: '2-digit',
+    hour12: true,
+  });
+}
+
+function intakeTime(p: AdminPackageRow): string {
+  return formatHst(p.intake_completed_at ||
+    (p.is_unattended || String(p.status) === 'Unattended' ? null : p.received_at));
+}
+
+async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extractSignatureRaw>): Promise<string> {
+  if (!p.external_pickup_id) return (await resolveSignatureSource(raw)) || '';
+  const { data, error } = await supabase.from('external_pickups')
+    .select('signature_url').eq('id', p.external_pickup_id).maybeSingle();
+  if (error) throw new Error('Pickup signature lookup failed: ' + error.message);
+  if (!data?.signature_url) return '';
+  const signed = await supabase.storage.from('external-pickup-signatures')
+    .createSignedUrl(data.signature_url, 300);
+  if (signed.error || !signed.data?.signedUrl) throw new Error('Pickup signature access failed');
+  // Embed the image rather than exporting an expiring private access URL.
+  const response = await fetch(signed.data.signedUrl);
+  if (!response.ok) throw new Error('Pickup signature download failed');
+  const blob = await response.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Pickup signature read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 export async function exportToPdf(
   rows: AdminPackageRow[],
@@ -92,7 +131,7 @@ export async function exportToPdf(
           await Promise.all([
             Promise.all(rawArrival.map(resolveSignedUrl)),
             Promise.all(rawDelivery.map(resolveSignedUrl)),
-            resolveSignatureSource(rawSig),
+            exportSignature(p, rawSig),
           ]);
 
         const arrivalImgs = arrivalUrls
@@ -182,43 +221,18 @@ export async function exportToPdf(
                 ${escapeHtml(p.room_number || '—')}
               </div>
 
-              <div>
-                <strong>Received At:</strong>
-                ${
-                  p.received_at
-                    ? escapeHtml(formatDateTime(p.received_at))
-                    : '—'
-                }
-              </div>
-
-            <div>
-                <strong>Received By:</strong>
-                ${escapeHtml(p.received_by || '—')}
-                ${
-                    p.received_by_position
-                     ? `<div class="muted">
-                    ${escapeHtml(p.received_by_position)}
-                 </div>`
-            : ''
-        }
-    </div>
-            <div>
-                <strong>Delivered By:</strong>
-                ${escapeHtml(p.delivered_by || '—')}
-                ${
-                    p.delivered_by_position
-                ? `<div class="muted">
-           ${escapeHtml(p.delivered_by_position)}
-         </div>`
-                : ''
-            }
-            </div>
-              </div>
-
-              <div>
-                <strong>Delivered By:</strong>
-                ${escapeHtml(p.delivered_by || '—')}
-              </div>
+              <div><strong>Original Received / Reported At (HST):</strong>
+                ${escapeHtml(formatHst(p.received_at) || '—')}</div>
+              <div><strong>Intake Date &amp; Time (HST):</strong>
+                ${escapeHtml(intakeTime(p) || '—')}</div>
+              <div><strong>Received By:</strong> ${escapeHtml(p.received_by || '—')}
+                ${p.received_by_position ? `<div class="muted">${escapeHtml(p.received_by_position)}</div>` : ''}</div>
+              <div><strong>Release Date &amp; Time (HST):</strong>
+                ${escapeHtml(p.status === 'Delivered' ? formatHst(p.delivered_at) || '—' : '—')}</div>
+              <div><strong>Release Method:</strong>
+                ${escapeHtml(p.status === 'Delivered' ? p.release_method || '—' : '—')}</div>
+              <div><strong>Delivered By:</strong> ${escapeHtml(p.delivered_by || '—')}
+                ${p.delivered_by_position ? `<div class="muted">${escapeHtml(p.delivered_by_position)}</div>` : ''}</div>
 
               <div>
                 <strong>Picked Up By:</strong>
@@ -284,11 +298,11 @@ export async function exportToPdf(
                       </div>
 
                       <div>
-                        <strong>Reviewed At:</strong>
+                        <strong>Reviewed At (HST):</strong>
                         ${
                           p.reviewed_at
                             ? escapeHtml(
-                                formatDateTime(p.reviewed_at)
+                                formatHst(p.reviewed_at)
                               )
                             : '—'
                         }
@@ -629,7 +643,7 @@ export async function exportToPdf(
           <h1>${escapeHtml(reportTitle)}</h1>
 
           <div class="sub">
-            Generated ${escapeHtml(new Date().toLocaleString())}
+            Generated ${escapeHtml(formatHst(new Date().toISOString()) + ' HST')}
             • ${rows.length} record(s)
           </div>
 

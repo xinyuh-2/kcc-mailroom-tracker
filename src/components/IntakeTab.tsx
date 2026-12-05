@@ -6,6 +6,13 @@ import { compressImage } from '@/lib/media';
 import EmailLookupInput from './EmailLookupInput';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { saveToDirectory } from '@/lib/directory';
+import { useFormConfiguration } from '@/hooks/useFormConfiguration';
+import { useDynamicForm } from '@/hooks/useDynamicForm';
+import type { FormConfiguration } from '@/types/formConfig';
+import DynamicSection from './forms/DynamicSection';
+import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
+import DynamicRosterField from './forms/DynamicRosterField';
+import DynamicMediaField from './forms/DynamicMediaField';
 
 const CARRIERS = ['Amazon', 'USPS', 'UPS', 'FedEx', 'DHL', 'OnTrac/Lasership', 'Internal Campus', 'Other'];
 const CARRIERS_TYPES = [
@@ -50,6 +57,19 @@ const CAMPUS_BUILDINGS = [
 const MAX_INTAKE_PHOTOS = 4;
 const PENDING_INTAKES_KEY = 'mailroom_pending_intakes_v1';
 const CACHED_INTAKE_DIR_KEY = 'mailroom_cached_directory_v1';
+
+interface SecurityReport {
+  id: string;
+  internal_tracking_number: string | null;
+  security_guard_name: string | null;
+  received_by: string | null;
+  found_building: string | null;
+  found_location: string | null;
+  stored_location: string | null;
+  notes: string | null;
+  photo_url: string | null;
+  photo_urls: string[] | null;
+}
 
 interface StaffMember { id: string; name: string; position: string; }
 
@@ -96,20 +116,6 @@ interface Props {
   onSaved: () => Promise<void> | void;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  return res.blob();
-}
-
 function readQueuedIntakes(): QueuedIntakeJob[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -121,14 +127,74 @@ function readQueuedIntakes(): QueuedIntakeJob[] {
   }
 }
 
-function writeQueuedIntakes(jobs: QueuedIntakeJob[]) {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(PENDING_INTAKES_KEY, JSON.stringify(jobs));
+export default function IntakeTab(props: Props) {
+  const { configuration, loading, error } = useFormConfiguration('intake');
+  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading intake configuration…' : error || 'Sign in and load the published intake configuration before logging packages.'}</p>;
+  return <ConfiguredIntake key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
 }
 
-export default function IntakeTab({ directory, onSaved }: Props) {
+function ConfiguredIntake({ directory, onSaved, configuration }: Props & { configuration: FormConfiguration }) {
+  const dynamic = useDynamicForm(configuration);
+  const busyFields = useRef(new Set<string>());
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const submitLock = useRef(false);
+  const [mediaReset, setMediaReset] = useState(0);
+  function renderCustomField(props: DynamicFieldProps) {
+    if (['staff_selector', 'security_guard_selector'].includes(props.field.field_type)) return <DynamicRosterField {...props} />;
+    if (['photo', 'signature', 'file'].includes(props.field.field_type)) return <DynamicMediaField {...props} getSubmissionId={dynamic.getSubmissionId} onBusyChange={busy => {
+      if (busy) busyFields.current.add(props.field.field_key); else busyFields.current.delete(props.field.field_key);
+      setMediaBusy(busyFields.current.size > 0);
+    }} />;
+    return <DynamicField {...props} />;
+  }
+  const configFields = configuration?.sections.flatMap((section) => section.fields) ?? [];
+  const field = (key: string) => configFields.find((item) => item.field_key === key);
+  const label = (key: string, fallback: string) => field(key)?.field_label || fallback;
+  const placeholder = (key: string, fallback: string) => field(key)?.placeholder ?? fallback;
+  const keyboard = (key: string) => {
+    const mode = field(key)?.keyboard_type;
+    return mode === 'default' ? undefined : mode;
+  };
+  const options = (key: string, fallback: string[]) => {
+    const configured = field(key);
+    return configured
+      ? configured.options.filter((item) => item.active)
+          .sort((a, b) => a.display_order - b.display_order)
+      : fallback.map((value) => ({ label: value, value }));
+  };
+  const companyOptions = options('carrier', CARRIERS);
+  const serviceOptions = options('carrier_type', CARRIERS_TYPES);
+  const buildingOptions = options('building', CAMPUS_BUILDINGS);
+
+  const [reports, setReports] = useState<SecurityReport[]>([]);
+  const [selectedReport, setSelectedReport] = useState<SecurityReport | null>(null);
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportError, setReportError] = useState('');
+  const [reportsLoading, setReportsLoading] = useState(false);
+
+  async function loadReports() {
+    setReportsLoading(true);
+    setReportError('');
+    try {
+      const { data, error } = await supabase.from('packages')
+        .select('id,internal_tracking_number,security_guard_name,received_by,found_building,found_location,stored_location,notes,photo_url,photo_urls')
+        .eq('status', 'Unattended').eq('is_unattended', true)
+        .is('intake_completed_at', null).order('received_at', { ascending: false });
+      if (error) throw error;
+      setReports((data || []) as SecurityReport[]);
+    } catch (err) {
+      setReportError((err as { message?: string }).message || 'Unable to load reports.');
+    } finally { setReportsLoading(false); }
+  }
+  useEffect(() => {
+    void loadReports();
+    const refresh = () => { void loadReports(); };
+    window.addEventListener('online', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); };
+  }, []);
+
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof window !== 'undefined' ? window.navigator.onLine : true
   );
@@ -213,7 +279,6 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
     function handleOnline() {
       setIsOnline(true);
-      void syncQueuedIntakes();
     }
     function handleOffline() {
       setIsOnline(false);
@@ -418,97 +483,10 @@ export default function IntakeTab({ directory, onSaved }: Props) {
     syncPhotoPreviews(updated);
   }
 
-  async function syncQueuedIntakes() {
-    if (typeof window !== 'undefined' && !window.navigator.onLine) return;
-    const currentQueue = readQueuedIntakes();
-    if (currentQueue.length === 0) return;
-
-    setSyncing(true);
-    const remaining: QueuedIntakeJob[] = [];
-
-    for (const job of currentQueue) {
-      try {
-        const uploadedPhotoUrls: string[] = [];
-
-        for (let i = 0; i < job.photoDataUrls.length; i++) {
-          const blob = await dataUrlToBlob(job.photoDataUrls[i]);
-          const fileName = `${Date.now()}-${i + 1}-${Math.random()
-            .toString(36)
-            .substring(2, 7)}.jpg`;
-          const { error: uploadError } = await supabase.storage
-            .from('package-photos')
-            .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
-
-          if (uploadError) throw uploadError;
-
-          const { data: publicUrlData } = supabase.storage
-            .from('package-photos')
-            .getPublicUrl(fileName);
-          uploadedPhotoUrls.push(publicUrlData.publicUrl);
-        }
-
-        const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
-
-        const { error: insertError } = await supabase.from('packages').insert([
-          {
-            tracking_number: job.trackingNumber,
-            recipient_name: job.recipientName,
-            recipient_email: job.recipientEmail,
-            building: job.building,
-            room_number: job.roomNumber,
-            received_by: job.receivedBy,
-            received_by_staff_id: job.receivedByStaffId ?? null,
-            received_by_position: job.receivedByPosition ?? null,
-            picked_up_by: null,
-            carrier: job.carrier,
-            carrier_type: job.carrierType,
-            notes: job.notes,
-            photo_url: primaryPhotoUrl,
-            photo_urls: uploadedPhotoUrls,
-            received_at: job.nowIso,
-            status: 'Pending',
-          },
-        ]);
-
-        if (insertError) throw insertError;
-
-        if (job.directoryEntry) {
-          try { await saveToDirectory(job.directoryEntry); } catch (err) { console.error("Package saved; directory update failed:", err); }
-        }
-
-        if (job.emailPayload) {
-          try {
-            await fetch('/api/send-email', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                ...job.emailPayload,
-                packages: job.emailPayload.packages.map((pkg) => ({
-                  ...pkg,
-                  photo_url: primaryPhotoUrl,
-                })),
-              }),
-            });
-          } catch (emailErr) {
-            console.error('Failed to send queued intake email:', emailErr);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to sync queued intake, keeping in queue:', err);
-        remaining.push(job);
-      }
-    }
-
-    writeQueuedIntakes(remaining);
-    setQueuedJobs(remaining);
-    setSyncing(false);
-
-    if (remaining.length < currentQueue.length) {
-      await onSaved();
-    }
-  }
-
   function resetForm() {
+    dynamic.reset();
+    setMediaReset(n => n + 1);
+    setSelectedReport(null);
     setTrackingNum('');
     setRecipient('');
     setRecipientEmail('');
@@ -522,81 +500,39 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
   async function handleIntake(e: React.FormEvent) {
     e.preventDefault();
+    if (submitLock.current || busyFields.current.size) return;
+    if (!navigator.onLine || !isOnline) { alert('Reconnect before saving intake. Your current entries remain on this screen.'); return; }
+    const payload = dynamic.prepareSubmission();
+    if (!payload) return;
     if (!selectedStaff) { alert("Select a receiving staff member first."); return; }
+    if (!companyOptions.some((item) => item.value === carrier) ||
+        !serviceOptions.some((item) => item.value === carrierType) ||
+        !buildingOptions.some((item) => item.value === building)) {
+      alert('Please select an available company, service type and building.');
+      return;
+    }
+    if (selectedReport && (!navigator.onLine || !isOnline)) {
+      alert('Connect to the internet to complete an existing security report.');
+      return;
+    }
+    submitLock.current = true;
     setLoading(true);
     setLastInternalNumber('');
     try {
 
+    const { data: auth, error: authError } = await supabase.auth.getUser();
+    if (authError || !auth.user) throw new Error('Sign in with an authorized mailroom account before saving.');
     const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
     const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
     const nowIso = new Date().toISOString();
 
-    const compressedPhotos: { blob: Blob; dataUrl: string }[] = [];
+    const compressedPhotos: { blob: Blob }[] = [];
     for (const file of photoFiles) {
       const compressedBlob = await compressImage(file);
-      const dataUrl = await blobToDataUrl(compressedBlob);
-      compressedPhotos.push({ blob: compressedBlob, dataUrl });
+      compressedPhotos.push({ blob: compressedBlob });
     }
 
-    const offlineNow =
-      (typeof window !== 'undefined' && !window.navigator.onLine) || !isOnline;
-
-    if (offlineNow) {
-      const job: QueuedIntakeJob = {
-        id: `int-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        createdAt: new Date().toISOString(),
-        nowIso,
-        trackingNumber: trackingNum,
-        recipientName: recipient,
-        recipientEmail,
-        building,
-        roomNumber,
-        receivedBy: selectedStaff.name,
-        receivedByStaffId: selectedStaff.id,
-        receivedByPosition: selectedStaff.position,
-        carrier: finalCarrier,
-        carrierType: finalCarrierType,
-        notes,
-        photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
-        directoryEntry: recipientEmail.trim()
-          ? {
-              name: recipient,
-              email: recipientEmail,
-              building,
-              room_number: roomNumber,
-            }
-          : undefined,
-        emailPayload: recipientEmail.trim()
-          ? {
-              type: 'intake',
-              recipient_email: recipientEmail,
-              recipient_name: recipient,
-              timestamp: nowIso,
-              packages: [
-                {
-                  tracking_number: trackingNum,
-                  carrier: `${finalCarrier} (${finalCarrierType})`,
-                  building,
-                  room_number: roomNumber,
-                  notes,
-                  photo_url: null,
-                },
-              ],
-            }
-          : null,
-      };
-
-      const nextQueue = [...readQueuedIntakes(), job];
-      writeQueuedIntakes(nextQueue);
-      setQueuedJobs(nextQueue);
-
-      setLoading(false);
-      resetForm();
-      alert(
-        'Offline: Package and photos saved locally. They will upload and sync to Supabase automatically when back online.'
-      );
-      return;
-    }
+    if (!navigator.onLine) throw new Error('Connection lost. Reconnect before saving.');
 
     const uploadedPhotoUrls: string[] = [];
     for (let i = 0; i < compressedPhotos.length; i++) {
@@ -618,36 +554,30 @@ export default function IntakeTab({ directory, onSaved }: Props) {
       uploadedPhotoUrls.push(publicUrlData.publicUrl);
     }
 
-    const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
-
-    const { data: savedPackage, error } = await supabase.from('packages').insert([
-      {
-        tracking_number: trackingNum,
-        recipient_name: recipient,
-        recipient_email: recipientEmail,
-        building,
-        room_number: roomNumber,
-        received_by: selectedStaff.name,
-        received_by_staff_id: selectedStaff.id,
-        received_by_position: selectedStaff.position,
-        picked_up_by: null,
-        carrier: finalCarrier,
-        carrier_type: finalCarrierType,
-        notes,
-        photo_url: primaryPhotoUrl,
-        photo_urls: uploadedPhotoUrls,
-        received_at: nowIso,
-        status: 'Pending',
-      },
-    ]).select('internal_tracking_number').single();
-
-    if (error) {
-      alert('Error saving package: ' + error.message);
-      setLoading(false);
-      return;
-    }
-
-    setLastInternalNumber(savedPackage?.internal_tracking_number || '');
+    const existingPhotos = selectedReport ? [selectedReport.photo_url, ...(selectedReport.photo_urls || [])].filter((url): url is string => Boolean(url)) : [];
+    const allPhotos = [...new Set([...existingPhotos, ...uploadedPhotoUrls])];
+    const primaryPhotoUrl = allPhotos[0] ?? null;
+    const { data: packageId, error } = await supabase.rpc('submit_package_intake', {
+      p_tracking_number: trackingNum,
+      p_recipient_name: recipient,
+      p_recipient_email: recipientEmail,
+      p_carrier: finalCarrier,
+      p_carrier_type: finalCarrierType,
+      p_building: building,
+      p_room_number: roomNumber,
+      p_staff_id: selectedStaff.id,
+      p_notes: notes,
+      p_photo_urls: uploadedPhotoUrls,
+      p_existing_package_id: selectedReport?.id ?? null,
+      ...payload,
+    });
+    if (error) throw error;
+    let internalNumber = selectedReport?.internal_tracking_number || '';
+    try {
+      const result = await supabase.from('packages').select('internal_tracking_number').eq('id', packageId).single();
+      if (!result.error) internalNumber = result.data?.internal_tracking_number || internalNumber;
+    } catch (err) { console.error('Package saved; tracking lookup failed:', err); }
+    setLastInternalNumber(internalNumber);
     if (recipientEmail.trim()) {
       try {
       await saveToDirectory({
@@ -687,11 +617,12 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
     setLoading(false);
     resetForm();
+    void loadReports();
     try { await onSaved(); } catch (err) { console.error('Package saved; refresh failed:', err); }
-    alert('Package logged successfully! Internal tracking: ' + (savedPackage?.internal_tracking_number || 'Not returned'));
+    alert('Package logged successfully! Internal tracking: ' + (internalNumber || 'Not returned — check records'));
     } catch (err) {
       alert('Intake could not complete: ' + ((err as { message?: string })?.message || String(err)));
-    } finally { setLoading(false); }
+    } finally { submitLock.current = false; setLoading(false); }
   }
 
   return (
@@ -706,30 +637,51 @@ export default function IntakeTab({ directory, onSaved }: Props) {
                 : 'bg-amber-100 text-amber-900'
             }`}
           >
-            {isOnline ? 'Online' : 'Offline Mode (Saving Locally)'}
+            {isOnline ? 'Online' : 'Offline — reconnect to save'}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {queuedJobs.length > 0 && (
-            <button
-              type="button"
-              disabled={!isOnline || syncing}
-              onClick={() => void syncQueuedIntakes()}
-              className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
-            >
-              {syncing ? 'Syncing...' : `Sync Pending Intakes (${queuedJobs.length})`}
-            </button>
-          )}
+          {queuedJobs.length > 0 && <p role="status" className="text-sm text-amber-800">{queuedJobs.length} legacy queued intake(s) preserved locally. Migration required before syncing.</p>}
           <span className="text-sm font-semibold text-gray-600 bg-gray-100 px-2.5 py-1 rounded">
             Auto-timestamped
           </span>
         </div>
       </div>
 
+      <fieldset disabled={loading} className="min-w-0 space-y-5">
+      <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-bold">Unattended Packages Awaiting Intake ({reports.length})</h3>
+          <button type="button" disabled={loading || reportsLoading || !isOnline} onClick={() => void loadReports()} className="text-blue-700 underline">Refresh</button>
+        </div>
+        {reportError && <p className="text-red-700 text-sm">{reportError}</p>}
+        {!isOnline && <p className="text-sm">Security reports require an internet connection to complete.</p>}
+        <input value={reportSearch} onChange={e => setReportSearch(e.target.value)} placeholder="Search internal tracking number or location" className="w-full rounded-lg border p-2" />
+        <div className="max-h-56 overflow-y-auto space-y-2">
+          {reports.filter(report => [report.internal_tracking_number, report.found_building, report.found_location].join(' ').toLowerCase().includes(reportSearch.toLowerCase())).map(report => (
+            <button key={report.id} type="button" disabled={loading || mediaBusy || !isOnline || isScanning} onClick={() => {
+              if (!window.confirm('Select this report? Current unsaved intake details will be cleared.')) return;
+              resetForm(); setSelectedReport(report); setCarrier(''); setCarrierType(''); setBuilding('');
+            }} className={`block w-full text-left rounded-lg border p-3 ${selectedReport?.id === report.id ? 'border-blue-600 bg-blue-50' : 'bg-white'}`}>
+              <strong>{report.internal_tracking_number || 'Security report'}</strong>
+              <div>{report.found_building} — {report.found_location}</div>
+              <div className="text-sm">Reported by {report.security_guard_name || report.received_by || 'Security'}</div>
+            </button>
+          ))}
+          {!reportsLoading && reports.length === 0 && <p className="text-sm">No reports awaiting intake.</p>}
+        </div>
+        {selectedReport && <div className="rounded-lg bg-white border p-3 space-y-2">
+          <strong>Processing {selectedReport.internal_tracking_number}</strong>
+          <p className="text-sm">Stored at: {selectedReport.stored_location || 'Not specified'}</p>
+          <p className="text-sm whitespace-pre-wrap">{selectedReport.notes}</p>
+          <div className="flex flex-wrap gap-2">{[...new Set([selectedReport.photo_url, ...(selectedReport.photo_urls || [])])].filter((url): url is string => Boolean(url)).map(url => <a key={url} href={url} target="_blank" rel="noreferrer" className="text-blue-700 underline">Evidence photo</a>)}</div>
+          <button type="button" disabled={loading || mediaBusy || isScanning} onClick={() => { resetForm(); setCarrier('Amazon'); setCarrierType('Ground'); setBuilding('Iliahi'); }} className="text-blue-700 underline">Cancel and return to regular intake</button>
+        </div>}
+      </section>
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Carrier Tracking Number / Barcode *
+          {label('tracking_number', 'Tracking Number / Barcode')} *
         </label>
         <div className="flex gap-2.5">
           <input
@@ -738,7 +690,8 @@ export default function IntakeTab({ directory, onSaved }: Props) {
             onChange={(e) => setTrackingNum(e.target.value)}
             required
             className="flex-1 p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="Scan or type tracking #"
+            placeholder={placeholder('tracking_number', 'Scan or type tracking #')}
+            inputMode={keyboard('tracking_number')}
           />
           <button
             type="button"
@@ -812,19 +765,20 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
       <div className="bg-gray-50 border rounded-lg p-3">
         <p className="font-bold text-gray-900">Internal Tracking Number</p>
-        <p className="text-sm text-gray-600">Generated automatically when saved to Supabase.</p>
+        <p className="text-sm text-gray-600">{selectedReport ? `Existing number: ${selectedReport.internal_tracking_number || 'Not assigned'}` : 'Generated automatically when saved to Supabase.'}</p>
         {lastInternalNumber && <p className="font-bold text-blue-700 mt-1">Last saved: {lastInternalNumber}</p>}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Name</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('recipient_name', 'Addressee')}</label>
           <input
             type="text"
             value={recipient}
             onChange={(e) => setRecipient(e.target.value)}
             required
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="e.g. John Doe"
+            placeholder={placeholder('recipient_name', 'e.g. John Doe')}
+            inputMode={keyboard('recipient_name')}
           />
         </div>
 
@@ -840,26 +794,30 @@ export default function IntakeTab({ directory, onSaved }: Props) {
       </div>
 
       <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Email</label>
+        <label className="block text-base font-bold text-gray-900 mb-1.5">{label('recipient_email', 'Addressee Email')}</label>
         <input
           type="email"
           value={recipientEmail}
           onChange={(e) => setRecipientEmail(e.target.value)}
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="e.g. jdoe@hawaii.edu (auto-saves for future lookups)"
+          placeholder={placeholder('recipient_email', 'e.g. jdoe@hawaii.edu (auto-saves for future lookups)')}
+            inputMode={keyboard('recipient_email')}
         />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Company *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('carrier', 'Company')} *</label>
           <select
             value={carrier}
             onChange={(e) => setCarrier(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
-            {CARRIERS.map((c) => (
-              <option key={c} value={c}>{c}</option>
+            {!companyOptions.some((item) => item.value === carrier) && (
+              <option value={carrier} disabled>Choose an available option</option>
+            )}
+            {companyOptions.map((item) => (
+              <option key={item.value} value={item.value}>{item.label}</option>
             ))}
           </select>
           {carrier === 'Other' && (
@@ -875,14 +833,17 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         </div>
 
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Type / Service *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('carrier_type', 'Service Type')} *</label>
           <select
             value={carrierType}
             onChange={(e) => setCarrierType(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
-            {CARRIERS_TYPES.map((type) => (
-              <option key={type} value={type}>{type}</option>
+            {!serviceOptions.some((item) => item.value === carrierType) && (
+              <option value={carrierType} disabled>Choose an available option</option>
+            )}
+            {serviceOptions.map((item) => (
+              <option key={item.value} value={item.value}>{item.label}</option>
             ))}
           </select>
           {carrierType === 'Other' && (
@@ -900,33 +861,37 @@ export default function IntakeTab({ directory, onSaved }: Props) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Campus Building *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('building', 'Building')} *</label>
           <select
             value={building}
             onChange={(e) => setBuilding(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
-            {CAMPUS_BUILDINGS.map((bldg) => (
-              <option key={bldg} value={bldg}>{bldg}</option>
+            {!buildingOptions.some((item) => item.value === building) && (
+              <option value={building} disabled>Choose an available option</option>
+            )}
+            {buildingOptions.map((item) => (
+              <option key={item.value} value={item.value}>{item.label}</option>
             ))}
           </select>
         </div>
 
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Room Number</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('room_number', 'Room Number')}</label>
           <input
             type="text"
             value={roomNumber}
             onChange={(e) => setRoomNumber(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="e.g. 102 or 204B"
+            placeholder={placeholder('room_number', 'e.g. 102 or 204B')}
+            inputMode={keyboard('room_number')}
           />
         </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Received By (Staff) *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('received_by', 'Received By (Staff)')} *</label>
           <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
             <option value="">{staffLoading ? 'Loading staff...' : 'Select staff member'}</option>
             {staff.map((member) => <option key={member.id} value={member.id}>{member.name} — {member.position}</option>)}
@@ -941,19 +906,20 @@ export default function IntakeTab({ directory, onSaved }: Props) {
       </div>
 
       <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">Additional Comments / Notes</label>
+        <label className="block text-base font-bold text-gray-900 mb-1.5">{label('notes', 'Additional Comments / Notes')}</label>
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           rows={2}
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="e.g. Fragile, oversized box, perishable..."
+          placeholder={placeholder('notes', 'e.g. Fragile, oversized box, perishable...')}
+            inputMode={keyboard('notes')}
         />
       </div>
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Package Photos (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
+          {label('intake_photos', 'Package Photos')} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
         </label>
         <input
           type="file"
@@ -992,16 +958,23 @@ export default function IntakeTab({ directory, onSaved }: Props) {
         )}
       </div>
 
+      <div key={mediaReset} className="space-y-4">
+        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
+          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
+        ))}
+      </div>
+      {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
+      </fieldset>
       <button
         type="submit"
-        disabled={loading || staffLoading || !selectedStaff}
+        disabled={loading || mediaBusy || staffLoading || !selectedStaff || !isOnline}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading
           ? 'Saving Package...'
           : isOnline
-            ? 'Log Package'
-            : 'Save Package Offline (Queue for Sync)'}
+            ? (selectedReport ? 'Complete Security Report Intake' : 'Log Package')
+            : 'Reconnect to Save Package'}
       </button>
     </form>
   );

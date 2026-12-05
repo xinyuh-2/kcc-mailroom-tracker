@@ -3,28 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { DirectoryEntry } from '@/types/mailroom';
 import { compressImage } from '@/lib/media';
-import EmailLookupInput from './EmailLookupInput';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { saveToDirectory } from '@/lib/directory';
+import { useDynamicForm } from '@/hooks/useDynamicForm';
+import type { FormConfiguration } from '@/types/formConfig';
+import DynamicSection from './forms/DynamicSection';
+import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
+import DynamicRosterField from './forms/DynamicRosterField';
+import DynamicMediaField from './forms/DynamicMediaField';
+import { useFormConfiguration } from '@/hooks/useFormConfiguration';
 
-const CARRIERS = ['Unknown', 'Amazon', 'USPS', 'UPS', 'FedEx', 'DHL', 'OnTrac/Lasership', 'Internal Campus', 'Other'];
-const CARRIERS_TYPES = [
-  'Ground',
-  'First class',
-  'Priority Mail',
-  'Express',
-  'Media Mail',
-  'Next Day Air',
-  'SurePost',
-  'Home Delivery',
-  'Freight',
-  'International and domestic priority shipping',
-  'Direct deliveries via Amazon drivers',
-  'Ground Advantage',
-  'Regional commerce carriers',
-  'Internal Campus',
-  'Other',
-];
 const CAMPUS_BUILDINGS = [
   'Alani',
   'Iliahi',
@@ -49,57 +35,7 @@ const CAMPUS_BUILDINGS = [
 ];
 const MAX_INTAKE_PHOTOS = 4;
 const PENDING_SECURITY_INTAKES_KEY = 'mailroom_pending_security_intakes_v1';
-const CACHED_SECURITY_DIR_KEY = 'mailroom_cached_security_directory_v1';
-const CACHED_SECURITY_GUARDS_KEY = 'mailroom_cached_security_guards_v1';
-const UNATTENDED_STATUS = 'Unattended';
-
-interface SecurityGuard {
-  id: string;
-  name: string;
-}
-
-interface QueuedSecurityIntakeJob {
-  id: string;
-  createdAt: string;
-  nowIso: string;
-  trackingNumber: string;
-  recipientName: string;
-  recipientEmail: string;
-  foundBuilding?: string;
-  foundLocation?: string;
-  storedLocation?: string;
-  building: string;
-  roomNumber: string;
-  receivedBy: string;
-  carrier: string;
-  carrierType: string;
-  notes: string;
-  status: string;
-  isUnattended: boolean;
-  photoDataUrls: string[];
-  directoryEntry?: {
-    name: string;
-    email: string;
-    building: string;
-    room_number: string;
-  };
-  emailPayload: {
-    type: 'unattended_intake';
-    is_unattended: boolean;
-    recipient_email: string;
-    recipient_name: string;
-    timestamp: string;
-    packages: {
-      tracking_number: string;
-      carrier: string;
-      building: string;
-      room_number: string;
-      notes: string;
-      status: string;
-      photo_url: string | null;
-    }[];
-  } | null;
-}
+interface SecurityGuard { id: string; name: string; }
 
 interface Props {
   directory: DirectoryEntry[];
@@ -113,36 +49,6 @@ function formatUnattendedNotes(rawNotes: string): string {
   return `[UNATTENDED PACKAGE] ${trimmed}`;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  return res.blob();
-}
-
-function readQueuedSecurityIntakes(): QueuedSecurityIntakeJob[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(PENDING_SECURITY_INTAKES_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeQueuedSecurityIntakes(jobs: QueuedSecurityIntakeJob[]) {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(PENDING_SECURITY_INTAKES_KEY, JSON.stringify(jobs));
-}
-
 async function notifyMailroom(payload: Record<string, unknown>) {
   const response = await fetch('/api/send-email', {
     method: 'POST',
@@ -152,29 +58,51 @@ async function notifyMailroom(payload: Record<string, unknown>) {
   if (!response.ok) throw new Error(`Notification failed (${response.status}): ${await response.text()}`);
 }
 
-export default function SecurityGuardTab({ directory, onSaved }: Props) {
+export default function SecurityGuardTab(props: Props) {
+  const { configuration, loading, error } = useFormConfiguration('security_guard');
+  if (!configuration?.enabled) return <p role="alert">{loading ? 'Loading configuration…' : error || 'Sign in to load the published security report form.'}</p>;
+  return <ConfiguredGuard key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
+}
+function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: FormConfiguration }) {
+  const dynamic = useDynamicForm(configuration);
+  const busyFields = useRef(new Set<string>());
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const submitLock = useRef(false);
+  const [mediaReset, setMediaReset] = useState(0);
+  function renderCustomField(props: DynamicFieldProps) {
+    if (['staff_selector', 'security_guard_selector'].includes(props.field.field_type)) return <DynamicRosterField {...props} />;
+    if (['photo', 'signature', 'file'].includes(props.field.field_type)) return <DynamicMediaField {...props} getSubmissionId={dynamic.getSubmissionId} onBusyChange={busy => {
+      if (busy) busyFields.current.add(props.field.field_key); else busyFields.current.delete(props.field.field_key);
+      setMediaBusy(busyFields.current.size > 0);
+    }} />;
+    return <DynamicField {...props} />;
+  }
+  const configFields = configuration?.sections.flatMap((section) => section.fields) ?? [];
+  const field = (key: string) => configFields.find((item) => item.field_key === key);
+  const label = (key: string, fallback: string) => field(key)?.field_label || fallback;
+  const placeholder = (key: string, fallback: string) => field(key)?.placeholder ?? fallback;
+  const keyboard = (key: string) => {
+    const mode = field(key)?.keyboard_type;
+    return mode === 'default' ? undefined : mode;
+  };
+  const options = (key: string, fallback: string[]) => {
+    const configured = field(key);
+    const items = configured
+      ? configured.options.filter((item) => item.active).sort((a, b) => a.display_order - b.display_order)
+      : fallback.map((value) => ({ label: value, value }));
+    return items;
+  };
+  const foundBuildingOptions = options('found_building', CAMPUS_BUILDINGS);
+
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof window !== 'undefined' ? window.navigator.onLine : true
   );
-  const [queuedJobs, setQueuedJobs] = useState<QueuedSecurityIntakeJob[]>([]);
-  const [localDirectory, setLocalDirectory] = useState<DirectoryEntry[]>(directory);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [guardError, setGuardError] = useState('');
 
   const [guards, setGuards] = useState<SecurityGuard[]>([]);
   const [selectedGuard, setSelectedGuard] = useState('');
-  const [customGuardName, setCustomGuardName] = useState('');
-
-  const [trackingNum, setTrackingNum] = useState('');
-  const [recipient, setRecipient] = useState('');
-  const [recipientEmail, setRecipientEmail] = useState('');
-  const [building, setBuilding] = useState('');
-  const [roomNumber, setRoomNumber] = useState('');
-
-  const [carrier, setCarrier] = useState('Unknown');
-  const [customCarrier, setCustomCarrier] = useState('');
-  const [carrierType, setCarrierType] = useState('Unknown');
-  const [customCarrierType, setCustomCarrierType] = useState('');
   const [notes, setNotes] = useState('');
   const [foundBuilding, setFoundBuilding] = useState('');
   const [otherBuilding, setOtherBuilding] = useState('');
@@ -186,88 +114,26 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const previewsRef = useRef<string[]>([]);
 
-  const [isScanning, setIsScanning] = useState(false);
-  const [torchOn, setTorchOn] = useState(false);
-  const [canTorch, setCanTorch] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
-  const scannerRef = useRef<Html5Qrcode | null>(null);
-  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   useEffect(() => {
+    let active = true;
     async function loadGuards() {
-      // Load cached guards immediately for instant/offline rendering
-      if (typeof window !== 'undefined') {
-        const cached = window.localStorage.getItem(CACHED_SECURITY_GUARDS_KEY);
-        if (cached) {
-          try {
-            const parsed = JSON.parse(cached) as SecurityGuard[];
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setGuards(parsed);
-              setSelectedGuard((prev) => prev || '');
-            }
-          } catch {}
-        }
-      }
-
-      // Fetch latest active guard roster from Supabase
-      const { data, error } = await supabase
-        .from('security_guards')
-        .select('id, name')
-        .eq('active', true)
-        .order('name', { ascending: true });
-
-      if (!error && data) {
-        setGuards(data);
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(CACHED_SECURITY_GUARDS_KEY, JSON.stringify(data));
-        }
-        setSelectedGuard((prev) => {
-          if (prev && (prev === 'Other' || data.some((g) => g.name === prev))) return prev;
-          return '';
-        });
-      } else if (guards.length === 0) {
-        setSelectedGuard((prev) => prev || 'Other');
-      }
+      try {
+        const { data, error } = await supabase.from('security_guards').select('id,name').eq('active', true).order('name');
+        if (error) throw error;
+        if (!active) return;
+        setGuards(data || []);
+        setSelectedGuard(prev => data?.some(g => g.id === prev) ? prev : '');
+        setGuardError(data?.length ? '' : 'No active guards. Ask a manager to add your name.');
+      } catch (err) { if (active) setGuardError('Unable to load guard roster.'); }
     }
-
+    const online = () => { setIsOnline(true); void loadGuards(); };
+    const offline = () => setIsOnline(false);
     void loadGuards();
-  }, []);
-
-  useEffect(() => {
-    setQueuedJobs(readQueuedSecurityIntakes());
-
-    if (directory.length > 0) {
-      setLocalDirectory(directory);
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(CACHED_SECURITY_DIR_KEY, JSON.stringify(directory));
-      }
-    } else if (typeof window !== 'undefined') {
-      const cached = window.localStorage.getItem(CACHED_SECURITY_DIR_KEY);
-      if (cached) {
-        try {
-          setLocalDirectory(JSON.parse(cached));
-        } catch {}
-      }
-    }
-  }, [directory]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    function handleOnline() {
-      setIsOnline(true);
-      void syncQueuedIntakes();
-    }
-    function handleOffline() {
-      setIsOnline(false);
-    }
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+    try { const jobs = JSON.parse(localStorage.getItem(PENDING_SECURITY_INTAKES_KEY) || '[]'); setQueuedCount(Array.isArray(jobs) ? jobs.length : 0); } catch {}
+    window.addEventListener('online', online);
+    window.addEventListener('offline', offline);
+    window.addEventListener('focus', loadGuards);
+    return () => { active = false; window.removeEventListener('online', online); window.removeEventListener('offline', offline); window.removeEventListener('focus', loadGuards); };
   }, []);
 
   useEffect(() => {
@@ -276,132 +142,9 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
 
   useEffect(() => {
     return () => {
-      if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
       previewsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {});
-        scannerRef.current.clear();
-      }
     };
   }, []);
-
-  async function detectTorchSupport(html5QrCode: Html5Qrcode) {
-    try {
-      const capabilities = html5QrCode.getRunningTrackCapabilities() as MediaTrackCapabilities & {
-        torch?: boolean;
-      };
-      setCanTorch(Boolean(capabilities?.torch));
-    } catch {
-      setCanTorch(false);
-    }
-  }
-
-  async function startScanner() {
-    if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
-    setIsScanning(true);
-    setTorchOn(false);
-    setCanTorch(false);
-    setZoomed(false);
-
-    scanTimeoutRef.current = setTimeout(async () => {
-      try {
-        const html5QrCode = new Html5Qrcode('security-barcode-reader', {
-          formatsToSupport: [
-            Html5QrcodeSupportedFormats.CODE_128,
-            Html5QrcodeSupportedFormats.CODE_39,
-            Html5QrcodeSupportedFormats.ITF,
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.QR_CODE,
-            Html5QrcodeSupportedFormats.DATA_MATRIX,
-            Html5QrcodeSupportedFormats.PDF_417,
-          ],
-          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-          verbose: false,
-        });
-        scannerRef.current = html5QrCode;
-
-        await html5QrCode.start(
-          { facingMode: 'environment' },
-          {
-            fps: 10,
-            qrbox: (viewfinderWidth, viewfinderHeight) => ({
-              width: Math.floor(viewfinderWidth * 0.88),
-              height: Math.floor(viewfinderHeight * 0.4),
-            }),
-            videoConstraints: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-          },
-          (decodedText) => {
-            if (typeof navigator !== 'undefined' && navigator.vibrate) {
-              navigator.vibrate(100);
-            }
-            setTrackingNum(decodedText);
-            void stopScanner();
-          },
-          () => {}
-        );
-
-        await detectTorchSupport(html5QrCode);
-
-        try {
-          await html5QrCode.applyVideoConstraints({
-            advanced: [{ focusMode: 'continuous' } as any],
-          });
-        } catch {}
-      } catch {
-        alert('Camera permission denied or unavailable. Make sure you are using HTTPS.');
-        setIsScanning(false);
-      }
-    }, 100);
-  }
-
-  async function toggleTorch() {
-    if (!scannerRef.current) return;
-    const next = !torchOn;
-    try {
-      await scannerRef.current.applyVideoConstraints({
-        advanced: [{ torch: next } as any],
-      });
-      setTorchOn(next);
-    } catch {
-      setCanTorch(false);
-    }
-  }
-
-  async function toggleZoom() {
-    if (!scannerRef.current) return;
-    const next = !zoomed;
-    try {
-      await scannerRef.current.applyVideoConstraints({
-        advanced: [{ zoom: next ? 2.0 : 1.0 } as any],
-      });
-      setZoomed(next);
-    } catch {
-      alert('Camera zoom is not supported on this device.');
-    }
-  }
-
-  async function stopScanner() {
-    if (scanTimeoutRef.current) {
-      clearTimeout(scanTimeoutRef.current);
-      scanTimeoutRef.current = null;
-    }
-    if (scannerRef.current) {
-      try {
-        await scannerRef.current.stop();
-        scannerRef.current.clear();
-      } catch {}
-      scannerRef.current = null;
-    }
-    setTorchOn(false);
-    setCanTorch(false);
-    setZoomed(false);
-    setIsScanning(false);
-  }
 
   function syncPhotoPreviews(files: File[]) {
     previewsRef.current.forEach((url) => URL.revokeObjectURL(url));
@@ -428,218 +171,43 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
     syncPhotoPreviews(updated);
   }
 
-  async function syncQueuedIntakes() {
-    if (typeof window !== 'undefined' && !window.navigator.onLine) return;
-    const currentQueue = readQueuedSecurityIntakes();
-    if (currentQueue.length === 0) return;
-
-    setSyncing(true);
-    const remaining: QueuedSecurityIntakeJob[] = [];
-
-    for (const job of currentQueue) {
-      try {
-        const uploadedPhotoUrls: string[] = [];
-
-        for (let i = 0; i < job.photoDataUrls.length; i++) {
-          const blob = await dataUrlToBlob(job.photoDataUrls[i]);
-          const fileName = `security-${Date.now()}-${i + 1}-${Math.random()
-            .toString(36)
-            .substring(2, 7)}.jpg`;
-          const { error: uploadError } = await supabase.storage
-            .from('package-photos')
-            .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
-
-          if (uploadError) throw uploadError;
-
-          const { data: publicUrlData } = supabase.storage
-            .from('package-photos')
-            .getPublicUrl(fileName);
-          uploadedPhotoUrls.push(publicUrlData.publicUrl);
-        }
-
-        const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
-
-        const { data: savedPackage, error: insertError } = await supabase.from('packages').insert([
-          {
-            tracking_number: job.trackingNumber,
-            found_building: job.foundBuilding || null,
-            found_location: job.foundLocation || null,
-            stored_location: job.storedLocation || null,
-            review_status: 'Awaiting Review',
-            recipient_name: job.recipientName,
-            recipient_email: job.recipientEmail,
-            building: job.building,
-            room_number: job.roomNumber,
-            received_by: job.receivedBy,
-            picked_up_by: null,
-            carrier: job.carrier,
-            carrier_type: job.carrierType,
-            notes: job.notes,
-            photo_url: primaryPhotoUrl,
-            photo_urls: uploadedPhotoUrls,
-            received_at: job.nowIso,
-            status: job.status || UNATTENDED_STATUS,
-            is_unattended: true,
-          },
-        ]).select('internal_tracking_number').single();
-
-        if (insertError) throw insertError;
-
-        try {
-          await notifyMailroom({
-            recipient_name: job.recipientName,
-            timestamp: job.nowIso,
-            packages: [{
-              internal_tracking_number: savedPackage?.internal_tracking_number,
-              tracking_number: job.trackingNumber,
-              carrier: job.carrier,
-              building: job.building,
-              room_number: job.roomNumber,
-              found_building: job.foundBuilding,
-              found_location: job.foundLocation,
-              stored_location: job.storedLocation,
-              received_by: job.receivedBy,
-              review_status: 'Awaiting Review',
-              notes: job.notes,
-              photo_url: primaryPhotoUrl,
-            }],
-          });
-        } catch (err) {
-          console.error(err);
-          alert('Offline report saved, but email notification failed. Notify the mailroom manually.');
-        }
-        if (job.directoryEntry) {
-          try { await saveToDirectory(job.directoryEntry); }
-          catch (err) { console.error('Directory update failed:', err); }
-        }
-      } catch (err) {
-        console.error('Failed to sync queued security intake, keeping in queue:', err);
-        remaining.push(job);
-      }
-    }
-
-    writeQueuedSecurityIntakes(remaining);
-    setQueuedJobs(remaining);
-    setSyncing(false);
-
-    if (remaining.length < currentQueue.length) {
-      await onSaved();
-    }
-  }
-
   function resetForm() {
-    setTrackingNum('');
-    setRecipient('');
-    setRecipientEmail('');
-    setRoomNumber('');
-    setCustomGuardName('');
-    setCustomCarrier('');
-    setCustomCarrierType('');
+    dynamic.reset();
+    setMediaReset(n => n + 1);
     setNotes('');
-    setBuilding('');
     setFoundBuilding('');
     setOtherBuilding('');
     setFoundLocation('');
     setStoredLocation('');
-    setCarrier('Unknown');
-    setCarrierType('Unknown');
     syncPhotoPreviews([]);
     if (photoInputRef.current) photoInputRef.current.value = '';
   }
 
   async function handleSecurityIntake(e: React.FormEvent) {
     e.preventDefault();
+    if (!foundBuildingOptions.some(item => item.value === foundBuilding)) {
+      alert('Please select available building options.');
+      return;
+    }
     const finalFoundBuilding = foundBuilding === 'Other' ? otherBuilding.trim() : foundBuilding;
     if (!finalFoundBuilding || !foundLocation.trim()) {
       alert('Please enter the building and exact location found.');
       return;
     }
+    const guard = guards.find(g => g.id === selectedGuard);
+    if (!guard) { alert('Select an active security guard.'); return; }
+    if (submitLock.current || busyFields.current.size) return;
+    if (!navigator.onLine || !isOnline) { alert('Reconnect before submitting. Your entries remain on screen.'); return; }
+    const payload = dynamic.prepareSubmission();
+    if (!payload) return;
+    submitLock.current = true;
     setLoading(true);
     try {
-
-    const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
-    const finalCarrierType =
-      carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
-    const finalRecipient = recipient.trim() || 'Unattended Recipient';
-    const finalReceivedBy =
-      selectedGuard === 'Other'
-        ? customGuardName.trim() || 'Security Guard'
-        : selectedGuard || 'Security Guard';
+    const { data: auth, error: authError } = await supabase.auth.getUser();
+    if (authError || !auth.user) throw new Error('Sign in before submitting.');
     const finalNotes = formatUnattendedNotes(notes);
     const nowIso = new Date().toISOString();
-
-    const compressedPhotos: { blob: Blob; dataUrl: string }[] = [];
-    for (const file of photoFiles) {
-      const compressedBlob = await compressImage(file);
-      const dataUrl = await blobToDataUrl(compressedBlob);
-      compressedPhotos.push({ blob: compressedBlob, dataUrl });
-    }
-
-    const offlineNow =
-      (typeof window !== 'undefined' && !window.navigator.onLine) || !isOnline;
-
-    if (offlineNow) {
-      const job: QueuedSecurityIntakeJob = {
-        id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        createdAt: new Date().toISOString(),
-        nowIso,
-        trackingNumber: trackingNum,
-        foundBuilding: finalFoundBuilding,
-        foundLocation: foundLocation.trim(),
-        storedLocation: storedLocation.trim(),
-        recipientName: finalRecipient,
-        recipientEmail,
-        building,
-        roomNumber,
-        receivedBy: finalReceivedBy,
-        carrier: finalCarrier,
-        carrierType: finalCarrierType,
-        notes: finalNotes,
-        status: UNATTENDED_STATUS,
-        isUnattended: true,
-        photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
-        directoryEntry: recipientEmail.trim()
-          ? {
-              name: finalRecipient,
-              email: recipientEmail,
-              building,
-              room_number: roomNumber,
-            }
-          : undefined,
-        emailPayload: recipientEmail.trim()
-          ? {
-              type: 'unattended_intake',
-              is_unattended: true,
-              recipient_email: recipientEmail,
-              recipient_name: finalRecipient,
-              timestamp: nowIso,
-              packages: [
-                {
-                  tracking_number: trackingNum,
-                  carrier: `${finalCarrier} (${finalCarrierType})`,
-                  building,
-                  room_number: roomNumber,
-                  notes: finalNotes,
-                  status: UNATTENDED_STATUS,
-                  photo_url: null,
-                },
-              ],
-            }
-          : null,
-      };
-
-      const nextQueue = [...readQueuedSecurityIntakes(), job];
-      writeQueuedSecurityIntakes(nextQueue);
-      setQueuedJobs(nextQueue);
-
-      setLoading(false);
-      resetForm();
-      alert(
-        'Offline: Unattended package and photos saved locally. They will upload and sync to Supabase automatically when back online.'
-      );
-      return;
-    }
-
+    const compressedPhotos = await Promise.all(photoFiles.map(async file => ({ blob: await compressImage(file) })));
     const uploadedPhotoUrls: string[] = [];
     for (let i = 0; i < compressedPhotos.length; i++) {
       const { blob } = compressedPhotos[i];
@@ -664,51 +232,36 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
 
     const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
 
-    const { data: savedPackage, error } = await supabase.from('packages').insert([
-      {
-        tracking_number: trackingNum,
-        found_building: finalFoundBuilding,
-        found_location: foundLocation.trim(),
-        stored_location: storedLocation.trim() || null,
-        review_status: 'Awaiting Review',
-        recipient_name: finalRecipient,
-        recipient_email: recipientEmail,
-        building,
-        room_number: roomNumber,
-        received_by: finalReceivedBy,
-        picked_up_by: null,
-        carrier: finalCarrier,
-        carrier_type: finalCarrierType,
-        notes: finalNotes,
-        photo_url: primaryPhotoUrl,
-        photo_urls: uploadedPhotoUrls,
-        received_at: nowIso,
-        status: UNATTENDED_STATUS,
-        is_unattended: true,
-      },
-    ]).select('internal_tracking_number').single();
-
-    if (error) {
-      alert('Error saving unattended package: ' + error.message);
-      setLoading(false);
-      return;
-    }
-
+    const { data: packageId, error } = await supabase.rpc('submit_security_guard_report', {
+      p_guard_id: guard.id,
+      p_found_building: finalFoundBuilding,
+      p_found_location: foundLocation.trim(),
+      p_stored_location: storedLocation.trim(),
+      p_notes: finalNotes,
+      p_photo_urls: uploadedPhotoUrls,
+      ...payload,
+    });
+    if (error) throw error;
+    let internalNumber = '';
+    try {
+      const result = await supabase.from('packages').select('internal_tracking_number').eq('id', packageId).single();
+      if (!result.error) internalNumber = result.data?.internal_tracking_number || '';
+    } catch (err) { console.error('Report saved; tracking lookup failed:', err); }
     let emailSent = false;
     try {
       await notifyMailroom({
-        recipient_name: finalRecipient,
+        recipient_name: 'Unknown',
         timestamp: nowIso,
         packages: [{
-          internal_tracking_number: savedPackage?.internal_tracking_number,
-          tracking_number: trackingNum,
-          carrier: finalCarrier,
-          building,
-          room_number: roomNumber,
+          internal_tracking_number: internalNumber,
+          tracking_number: '',
+          carrier: 'Unknown',
+          building: finalFoundBuilding,
+          room_number: '',
           found_building: finalFoundBuilding,
           found_location: foundLocation.trim(),
           stored_location: storedLocation.trim(),
-          received_by: finalReceivedBy,
+          received_by: guard.name,
           review_status: 'Awaiting Review',
           notes: finalNotes,
           photo_url: primaryPhotoUrl,
@@ -716,17 +269,14 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
       });
       emailSent = true;
     } catch (err) { console.error('Mailroom notification failed:', err); }
-    if (recipientEmail.trim()) {
-      try { await saveToDirectory({ name: finalRecipient, email: recipientEmail, building, room_number: roomNumber }); }
-      catch (err) { console.error('Directory update failed:', err); }
-    }
     resetForm();
-    alert(`Report saved: ${savedPackage?.internal_tracking_number || 'Tracking number unavailable'}. ${emailSent ? 'Mailroom notification accepted.' : 'Email failed. Notify the mailroom manually; do not resubmit.'}`);
-    await onSaved();
+    alert(`Report saved: ${internalNumber || 'Tracking number unavailable'}. ${emailSent ? 'Mailroom notification accepted.' : 'Email failed. Notify the mailroom manually; do not resubmit.'}`);
+    try { await onSaved(); } catch (err) { console.error('Report saved; refresh failed:', err); }
     } catch (err) {
       console.error(err);
       alert('Unable to complete submission. Check the records before retrying.');
     } finally {
+      submitLock.current = false;
       setLoading(false);
     }
   }
@@ -749,31 +299,23 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
                 : 'bg-amber-100 text-amber-900'
             }`}
           >
-            {isOnline ? 'Online' : 'Offline Mode (Saving Locally)'}
+            {isOnline ? 'Online' : 'Offline — reconnect to submit'}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {queuedJobs.length > 0 && (
-            <button
-              type="button"
-              disabled={!isOnline || syncing}
-              onClick={() => void syncQueuedIntakes()}
-              className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
-            >
-              {syncing ? 'Syncing...' : `Sync Pending Unattended (${queuedJobs.length})`}
-            </button>
-          )}
+          {queuedCount > 0 && <p className="text-sm text-amber-800">{queuedCount} legacy queued reports retained locally; sync paused. Contact a manager.</p>}
           <span className="text-sm font-semibold text-gray-600 bg-gray-100 px-2.5 py-1 rounded">
             Auto-timestamped
           </span>
         </div>
       </div>
 
+      <fieldset disabled={loading} className="space-y-5">
       {/* Security Guard Name Dropdown */}
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Security Guard Name *
+          {label('received_by', 'Security Guard Name')} *
         </label>
         <select
           value={selectedGuard}
@@ -783,250 +325,46 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         >
           <option value="" disabled>Select your name</option>
           {guards.map((g) => (
-            <option key={g.id} value={g.name}>
+            <option key={g.id} value={g.id}>
               {g.name}
             </option>
           ))}
-          <option value="Other">Other (Enter Name)</option>
         </select>
 
-        {selectedGuard === 'Other' && (
-          <input
-            type="text"
-            value={customGuardName}
-            onChange={(e) => setCustomGuardName(e.target.value)}
-            required
-            placeholder="Enter security guard name..."
-            className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
-          />
-        )}
+        {guardError && <p role="alert" className="text-red-700 text-sm">{guardError}</p>}
       </div>
 
       <section className="space-y-3 rounded-xl border p-4">
         <h3 className="text-lg font-bold">1. Where did you find it?</h3>
-        <label className="block font-bold">Building Found *</label>
+        <label className="block font-bold">{label('found_building', 'Building Found')} *</label>
         <select required value={foundBuilding} onChange={e => setFoundBuilding(e.target.value)} className="w-full rounded-lg border p-3">
           <option value="">Select building</option>
-          {CAMPUS_BUILDINGS.map(b => <option key={b} value={b}>{b}</option>)}
+          {foundBuilding && !foundBuildingOptions.some(item => item.value === foundBuilding) && <option value={foundBuilding} disabled>Choose an available building</option>}
+          {foundBuildingOptions.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
         </select>
         {foundBuilding === 'Other' && <input required value={otherBuilding} onChange={e => setOtherBuilding(e.target.value)} placeholder="Specify building or outdoor area" className="w-full rounded-lg border p-3" />}
-        <label className="block font-bold">Exact Location Found *</label>
-        <input required value={foundLocation} onChange={e => setFoundLocation(e.target.value)} placeholder="e.g. Outside Room 205" className="w-full rounded-lg border p-3" />
-        <label className="block font-bold">Where is the package now? (Optional)</label>
-        <input value={storedLocation} onChange={e => setStoredLocation(e.target.value)} placeholder="e.g. Security office" className="w-full rounded-lg border p-3" />
+        <label className="block font-bold">{label('found_location', 'Exact Location Found')} *</label>
+        <input required value={foundLocation} onChange={e => setFoundLocation(e.target.value)} placeholder={placeholder('found_location', 'e.g. Outside Room 205')} inputMode={keyboard('found_location')} className="w-full rounded-lg border p-3" />
+        <label className="block font-bold">{label('stored_location', 'Where is the package now?')} (Optional)</label>
+        <input value={storedLocation} onChange={e => setStoredLocation(e.target.value)} placeholder={placeholder('stored_location', 'e.g. Security office')} inputMode={keyboard('stored_location')} className="w-full rounded-lg border p-3" />
       </section>
-      <h3 className="text-lg font-bold">2. Package information</h3>
-      <p className="rounded-lg bg-blue-50 p-3 text-sm">Internal tracking number is assigned automatically when saved to Supabase.</p>
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Company *</label>
-          <select
-            value={carrier}
-            onChange={(e) => setCarrier(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-          >
-            {CARRIERS.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-          {carrier === 'Other' && (
-            <input
-              type="text"
-              value={customCarrier}
-              onChange={(e) => setCustomCarrier(e.target.value)}
-              required
-              placeholder="Enter custom carrier..."
-              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
-            />
-          )}
-        </div>
-
-      <details className="space-y-4 rounded-xl border p-4" open={isScanning || undefined}>
-        <summary className="cursor-pointer font-bold">Additional details (optional)</summary>
+      <p className="rounded-lg bg-blue-50 p-3 text-sm">Mailroom staff will complete package intake. Internal tracking is assigned automatically when saved.</p>
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Original Tracking Number / Barcode (Optional)
-        </label>
-        <div className="flex gap-2.5">
-          <input
-            type="text"
-            value={trackingNum}
-            onChange={(e) => setTrackingNum(e.target.value)}
-            className="flex-1 p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="Scan or type tracking #"
-          />
-          <button
-            type="button"
-            onClick={isScanning ? stopScanner : startScanner}
-            className={`px-5 py-3 rounded-lg font-bold text-base text-white shadow ${
-              isScanning ? 'bg-red-700 hover:bg-red-800' : 'bg-gray-900 hover:bg-black'
-            }`}
-          >
-            {isScanning ? 'Stop' : 'Scan Barcode'}
-          </button>
-        </div>
-
-        {isScanning && (
-          <div className="mt-3 relative rounded-xl overflow-hidden border-2 border-gray-900 bg-black shadow-xl">
-            <style>{`
-              @keyframes laserScan {
-                0%, 100% { transform: translateY(-42px); opacity: 0.85; }
-                50% { transform: translateY(42px); opacity: 1; }
-              }
-              #security-barcode-reader video {
-                object-fit: cover !important;
-                width: 100% !important;
-              }
-              #qr-shaded-region {
-                border-color: rgba(0, 0, 0, 0.65) !important;
-              }
-            `}</style>
-
-            <div id="security-barcode-reader" className="w-full" />
-
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div
-                className="w-[84%] h-[3px] rounded-full bg-emerald-400"
-                style={{
-                  boxShadow: '0 0 14px 3px rgba(52, 211, 153, 0.95), 0 0 4px 1px #ffffff',
-                  animation: 'laserScan 1.8s ease-in-out infinite',
-                }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-2 text-white">
-              <span className="text-xs font-semibold text-gray-300">
-                Hold ~6–10 in back &amp; align with laser
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={toggleZoom}
-                  className={`px-3 py-1 rounded text-xs font-bold transition ${
-                    zoomed ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-100'
-                  }`}
-                >
-                  {zoomed ? '2x Zoom ON' : '1x Zoom'}
-                </button>
-                {canTorch && (
-                  <button
-                    type="button"
-                    onClick={toggleTorch}
-                    className={`px-3 py-1 rounded text-xs font-bold transition ${
-                      torchOn ? 'bg-amber-500 text-black' : 'bg-gray-700 hover:bg-gray-600 text-gray-100'
-                    }`}
-                  >
-                    {torchOn ? 'Flash ON' : 'Flash'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">
-            Recipient Name (if visible)
-          </label>
-          <input
-            type="text"
-            value={recipient}
-            onChange={(e) => setRecipient(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="Defaults to Unattended Recipient if blank"
-          />
-        </div>
-
-        <EmailLookupInput
-          directory={localDirectory}
-          onSelect={(person) => {
-            if (!recipient.trim()) setRecipient(person.name);
-            setRecipientEmail(person.email);
-            if (person.building) setBuilding(person.building);
-            if (person.room_number && !roomNumber.trim()) setRoomNumber(person.room_number);
-          }}
-        />
-      </div>
-
-      <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Email</label>
-        <input
-          type="email"
-          value={recipientEmail}
-          onChange={(e) => setRecipientEmail(e.target.value)}
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="e.g. jdoe@hawaii.edu (auto-saves for future lookups)"
-        />
-      </div>
-
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Carrier Type / Service (Optional)</label>
-          <select
-            value={carrierType}
-            onChange={(e) => setCarrierType(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-          >
-            <option value="Unknown">Unknown</option>
-            {CARRIERS_TYPES.map((type) => (
-              <option key={type} value={type}>{type}</option>
-            ))}
-          </select>
-          {carrierType === 'Other' && (
-            <input
-              type="text"
-              value={customCarrierType}
-              onChange={(e) => setCustomCarrierType(e.target.value)}
-              required
-              placeholder="Enter custom type..."
-              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
-            />
-          )}
-        </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Recipient Building (if known)</label>
-          <select
-            value={building}
-            onChange={(e) => setBuilding(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-          >
-            <option value="">Unknown</option>
-            {CAMPUS_BUILDINGS.map((bldg) => (
-              <option key={bldg} value={bldg}>{bldg}</option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Room Number</label>
-          <input
-            type="text"
-            value={roomNumber}
-            onChange={(e) => setRoomNumber(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-            placeholder="e.g. 102 or 204B"
-          />
-        </div>
-      </div>
-
-      </details>
-      <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Additional Notes (Optional)
+          {label('notes', 'Additional Notes')} (Optional)
         </label>
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           rows={2}
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="Any additional information?"
+          placeholder={placeholder('notes', 'Any additional information?')} inputMode={keyboard('notes')}
         />
       </div>
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Package Photos (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
+          {label('intake_photos', 'Evidence Photos')} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
         </label>
         <input
           type="file"
@@ -1065,16 +403,23 @@ export default function SecurityGuardTab({ directory, onSaved }: Props) {
         )}
       </div>
 
+      <div key={mediaReset} className="space-y-4">
+        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
+          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
+        ))}
+      </div>
+      {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
+      </fieldset>
       <button
         type="submit"
-        disabled={loading}
+        disabled={loading || mediaBusy || !isOnline || !selectedGuard}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading
           ? 'Saving Unattended Package...'
           : isOnline
             ? 'Submit Unattended Mail Report'
-            : 'Save Unattended Package Offline (Queue for Sync)'}
+            : 'Reconnect to Submit Report'}
       </button>
     </form>
   );

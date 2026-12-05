@@ -7,7 +7,10 @@ export type AdminView =
   | 'guards'
   | 'guard-intake'
   | 'unattended'
-  | 'staff';
+  | 'staff'
+  | 'form-config'
+  | 'external-pickup'
+  | 'data-retention';
 
 export type PackageStatus =
   | 'Pending'
@@ -24,6 +27,9 @@ export type ReviewStatus =
 export type ReviewFilter = 'All' | ReviewStatus;
 
 export type AdminPackageRow = PackageItem & {
+  external_pickup_id?: string | null;
+  release_method?: string | null;
+  intake_completed_at?: string | null;
   manager_notes?: string | null;
   picked_up_by?: string | null;
 

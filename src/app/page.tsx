@@ -6,9 +6,10 @@ import { fetchDirectory } from '@/lib/directory';
 import IntakeTab from '@/components/IntakeTab';
 import SecurityGuardTab from '@/components/SecurityGuardTab';
 import DeliveryTab from '@/components/DeliveryTab';
+import ExternalPickupTab from '@/components/ExternalPickupTab';
 import PackageLogTable from '@/components/PackageLogTable';
 
-type AppView = 'intake' | 'security' | 'delivery' | 'log';
+type AppView = 'intake' | 'security' | 'delivery' | 'external-pickup'|'log';
 
 export default function PackageTrackerApp() {
   const [activeView, setActiveView] = useState<AppView>('intake');
@@ -17,7 +18,7 @@ export default function PackageTrackerApp() {
 
   async function refreshAll() {
     const [{ data: pkgData }, { data: delData }, dirData] = await Promise.all([
-      supabase.from('packages').select('*').order('received_at', { ascending: false }),
+      supabase.from('packages').select('*').is('deleted_at', null).order('received_at', { ascending: false }),
       supabase.from('deliveries').select('id, signature_url, photo_url, photo_urls'),
       fetchDirectory(),
     ]);
@@ -112,7 +113,7 @@ export default function PackageTrackerApp() {
     <div className="min-h-screen bg-slate-100 text-gray-900 pb-24">
       {/* Top AppSheet-style Header */}
       <header className="sticky top-0 z-20 bg-white border-b-2 border-slate-200 px-4 py-3.5 shadow-sm">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-blue-950 leading-tight">
               Mailroom Tracker
@@ -123,7 +124,7 @@ export default function PackageTrackerApp() {
           </div>
 
           {/* Top switcher for larger screens */}
-          <div className="hidden sm:flex gap-2">
+          <div className="hidden lg:flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={() => setActiveView('intake')}
@@ -158,6 +159,17 @@ export default function PackageTrackerApp() {
               Delivery
             </button>
             <button
+  type="button"
+  onClick={() => setActiveView('external-pickup')}
+  className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
+    activeView === 'external-pickup'
+      ? 'bg-indigo-700 text-white'
+      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+  }`}
+>
+  External Pickup
+</button>
+            <button
               type="button"
               onClick={() => setActiveView('log')}
               className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
@@ -179,7 +191,11 @@ export default function PackageTrackerApp() {
       </header>
 
       {/* Main Scrollable View */}
-      <main className="max-w-3xl mx-auto px-3 sm:px-4 pt-4">
+      <main
+  className={`${
+    activeView === 'log' ? 'max-w-7xl' : 'max-w-3xl'
+  } mx-auto px-3 sm:px-4 pt-4`}
+>
         {activeView === 'intake' && (
           <IntakeTab directory={directory} onSaved={refreshAll} />
         )}
@@ -191,16 +207,18 @@ export default function PackageTrackerApp() {
         {activeView === 'delivery' && (
           <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />
         )}
-
-        {activeView === 'log' && (
-          <PackageLogTable packages={packages} />
-        )}
+{activeView === 'external-pickup' && (
+  <ExternalPickupTab onSaved={refreshAll} />
+)}
+{activeView === 'log' && (
+  <PackageLogTable packages={packages} />
+)}
       </main>
 
       {/* AppSheet-style Bottom Navigation Bar for iPhone */}
       <nav
         aria-label="App views"
-        className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-4 shadow-lg"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-5 shadow-lg"
       >
         <button
           type="button"
@@ -244,6 +262,20 @@ export default function PackageTrackerApp() {
         >
           Delivery
         </button>
+        <button
+  type="button"
+  onClick={() => {
+    setActiveView('external-pickup');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }}
+  className={`py-3.5 text-center text-xs font-extrabold border-r border-slate-200 ${
+    activeView === 'external-pickup'
+      ? 'bg-indigo-50 text-indigo-800 border-t-4 border-t-indigo-700'
+      : 'text-slate-700'
+  }`}
+>
+  External Pickup
+</button>
         <button
           type="button"
           onClick={() => {

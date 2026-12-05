@@ -1,4 +1,5 @@
 import type { AdminPackageRow } from '../types';
+import { supabase } from '@/lib/supabase';
 
 import {
   normalizeList,
@@ -10,11 +11,50 @@ import {
   resolveSignatureSource,
 } from './mediaUtils';
 
+
+// Use campus time regardless of the browser's time zone.
+function formatHst(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString('en-US', {
+    timeZone: 'Pacific/Honolulu', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: 'numeric', minute: '2-digit', second: '2-digit',
+    hour12: true,
+  });
+}
+
+function intakeTime(p: AdminPackageRow): string {
+  return formatHst(p.intake_completed_at ||
+    (p.is_unattended || String(p.status) === 'Unattended' ? null : p.received_at));
+}
+
+async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extractSignatureRaw>): Promise<string> {
+  if (!p.external_pickup_id) return (await resolveSignatureSource(raw)) || '';
+  const { data, error } = await supabase.from('external_pickups')
+    .select('signature_url').eq('id', p.external_pickup_id).maybeSingle();
+  if (error) throw new Error('Pickup signature lookup failed: ' + error.message);
+  if (!data?.signature_url) return '';
+  const signed = await supabase.storage.from('external-pickup-signatures')
+    .createSignedUrl(data.signature_url, 300);
+  if (signed.error || !signed.data?.signedUrl) throw new Error('Pickup signature access failed');
+  // Embed the image rather than exporting an expiring private access URL.
+  const response = await fetch(signed.data.signedUrl);
+  if (!response.ok) throw new Error('Pickup signature download failed');
+  const blob = await response.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Pickup signature read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function exportToCsv(
   rows: AdminPackageRow[],
   filenamePrefix = 'mailroom-export'
 ) {
-  const dateStamp = new Date().toISOString().slice(0, 10);
+  const dateStamp = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Honolulu', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
   const headers = [
     'Internal Tracking Number',
@@ -23,7 +63,7 @@ export async function exportToCsv(
     'Unattended Mail',
     'Review Status',
     'Reviewed By',
-    'Reviewed At',
+    'Reviewed At (HST)',
     'Recipient Name',
     'Recipient Email',
     'Destination Building',
@@ -33,10 +73,12 @@ export async function exportToCsv(
     'Stored Location',
     'Carrier',
     'Service Type',
-    'Received At',
+    'Original Received / Reported At (HST)',
+    'Intake Date & Time (HST)',
     'Received By',
     'Received By Position',
-    'Delivered At',
+    'Release Date & Time (HST)',
+    'Release Method',
     'Delivered By',
     'Delivered By Position',
     'Picked Up By',
@@ -67,6 +109,7 @@ export async function exportToCsv(
     filename: string;
   }[] = [];
 
+  try {
   const enrichedRows = await Promise.all(
     rows.map(async (p) => {
       const rec = p as AdminPackageRow &
@@ -116,7 +159,7 @@ export async function exportToCsv(
       ).filter(Boolean);
 
       const resolvedSig =
-        await resolveSignatureSource(rawSig);
+        await exportSignature(p, rawSig);
 
       const arrivalNames = resolvedArrival.map((u, idx) => {
         const ext = guessExtensionFromUrlOrMime(u);
@@ -194,7 +237,7 @@ export async function exportToCsv(
           isUnattended ? 'Yes' : 'No',
           reviewStatus,
           p.reviewed_by,
-          p.reviewed_at,
+          formatHst(p.reviewed_at),
           p.recipient_name,
           p.recipient_email,
           p.building,
@@ -204,10 +247,12 @@ export async function exportToCsv(
           p.stored_location,
           p.carrier,
           p.carrier_type,
-          p.received_at,
+          formatHst(p.received_at),
+          intakeTime(p),
           p.received_by,
           p.received_by_position,
-          p.delivered_at,
+          p.status === 'Delivered' ? formatHst(p.delivered_at) : '',
+          p.status === 'Delivered' ? p.release_method : '',
           p.delivered_by,
           p.delivered_by_position,
           p.picked_up_by,
@@ -254,5 +299,9 @@ export async function exportToCsv(
     await new Promise((resolve) =>
       setTimeout(resolve, 200)
     );
+  }
+  } catch (error) {
+    console.error('CSV export failed:', error);
+    alert('CSV export failed or was interrupted. Check permissions and downloaded files before retrying.');
   }
 }

@@ -6,6 +6,14 @@ import { compressImage } from '@/lib/media';
 import EmailLookupInput from './EmailLookupInput';
 import SignaturePad from 'signature_pad';
 import { saveToDirectory } from '@/lib/directory';
+import { useFormConfiguration } from '@/hooks/useFormConfiguration';
+
+import { useDynamicForm } from '@/hooks/useDynamicForm';
+import type { FormConfiguration } from '@/types/formConfig';
+import DynamicSection from './forms/DynamicSection';
+import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
+import DynamicRosterField from './forms/DynamicRosterField';
+import DynamicMediaField from './forms/DynamicMediaField';
 
 const POSITIONS = ['Student Assistant', 'Faculty', 'Staff', 'Administration', 'Vendor', 'Academics', 'Other'];
 const MAX_DELIVERY_PHOTOS = 4;
@@ -63,20 +71,6 @@ interface Props {
   onSaved: () => Promise<void> | void;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  return res.blob();
-}
-
 function readQueuedDeliveries(): QueuedDeliveryJob[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -88,14 +82,40 @@ function readQueuedDeliveries(): QueuedDeliveryJob[] {
   }
 }
 
-function writeQueuedDeliveries(jobs: QueuedDeliveryJob[]) {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(PENDING_DELIVERIES_KEY, JSON.stringify(jobs));
+export default function DeliveryTab(props: Props) {
+  const { configuration, loading, error } = useFormConfiguration('delivery');
+  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading delivery configuration…' : error || 'Sign in and load the published delivery configuration before releasing packages.'}</p>;
+  return <ConfiguredDelivery key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
 }
 
-export default function DeliveryTab({ packages, directory, onSaved }: Props) {
+function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Props & { configuration: FormConfiguration }) {
+  const dynamic = useDynamicForm(configuration);
+  const busyFields = useRef(new Set<string>());
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const submitLock = useRef(false);
+  const [mediaReset, setMediaReset] = useState(0);
+  function renderCustomField(props: DynamicFieldProps) {
+    if (['staff_selector', 'security_guard_selector'].includes(props.field.field_type)) return <DynamicRosterField {...props} />;
+    if (['photo', 'signature', 'file'].includes(props.field.field_type)) return <DynamicMediaField {...props} getSubmissionId={dynamic.getSubmissionId} onBusyChange={busy => {
+      if (busy) busyFields.current.add(props.field.field_key); else busyFields.current.delete(props.field.field_key);
+      setMediaBusy(busyFields.current.size > 0);
+    }} />;
+    return <DynamicField {...props} />;
+  }
+  const configFields = configuration?.sections.flatMap((section) => section.fields) ?? [];
+  const field = (key: string) => configFields.find((item) => item.field_key === key);
+  const label = (key: string, fallback: string) => field(key)?.field_label || fallback;
+  const placeholder = (key: string, fallback: string) => field(key)?.placeholder ?? fallback;
+  const keyboard = (key: string) => {
+    const mode = field(key)?.keyboard_type;
+    return mode === 'default' ? undefined : mode;
+  };
+  const positionField = field('recipient_position');
+  const positionOptions = positionField
+    ? positionField.options.filter((item) => item.active)
+        .sort((a, b) => a.display_order - b.display_order)
+    : POSITIONS.map((value) => ({ label: value, value }));
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [queuedJobs, setQueuedJobs] = useState<QueuedDeliveryJob[]>([]);
 
@@ -153,7 +173,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     const initialQueue = readQueuedDeliveries();
     setQueuedJobs(initialQueue);
 
-    if (packages.length > 0) {
+    if (navigator.onLine || packages.length > 0) {
       setLocalPackages(packages);
       window.localStorage.setItem(CACHED_PACKAGES_KEY, JSON.stringify(packages));
     } else {
@@ -187,7 +207,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
     function handleOnline() {
       setIsOnline(true);
-      void syncQueuedDeliveries();
+
     }
     function handleOffline() {
       setIsOnline(false);
@@ -265,103 +285,9 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
     syncPhotoPreviews(updated);
   }
 
-  async function syncQueuedDeliveries() {
-    if (typeof window !== 'undefined' && !window.navigator.onLine) return;
-    const currentQueue = readQueuedDeliveries();
-    if (currentQueue.length === 0) return;
-
-    setSyncing(true);
-    const remaining: QueuedDeliveryJob[] = [];
-
-    for (const job of currentQueue) {
-      try {
-        const uploadedPhotoUrls: string[] = [];
-
-        for (let i = 0; i < job.photoDataUrls.length; i++) {
-          const blob = await dataUrlToBlob(job.photoDataUrls[i]);
-          const fileName = `delivery-${Date.now()}-${i + 1}-${Math.random()
-            .toString(36)
-            .substring(2, 7)}.jpg`;
-          const { error: uploadError } = await supabase.storage
-            .from('package-photos')
-            .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
-
-          if (uploadError) throw uploadError;
-
-          const { data: publicURLData } = supabase.storage
-            .from('package-photos')
-            .getPublicUrl(fileName);
-
-          uploadedPhotoUrls.push(publicURLData.publicUrl);
-        }
-
-        const { data: deliveryData, error: deliveryError } = await supabase
-          .from('deliveries')
-          .insert([
-            {
-              recipient_name: job.recipientName,
-              picked_up_by: job.pickedUpBy,
-              delivered_by: job.deliveredBy,
-              signature_url: job.signatureDataUrl,
-              photo_url: uploadedPhotoUrls[0] ?? null,
-              photo_urls: uploadedPhotoUrls,
-              notes: job.notes,
-            },
-          ])
-          .select()
-          .single();
-
-        if (deliveryError) throw deliveryError;
-
-        const { error: updateError } = await supabase
-          .from('packages')
-          .update({
-            delivery_id: deliveryData.id,
-            recipient_email: job.recipientEmail,
-            recipient_position: job.recipientPosition,
-            delivered_by: job.deliveredBy,
-            delivered_by_staff_id: job.deliveredByStaffId ?? null,
-            delivered_by_position: job.deliveredByPosition ?? null,
-            picked_up_by: job.pickedUpBy,
-            delivered_at: job.deliveredIso,
-            delivery_notes: job.notes,
-            status: 'Delivered',
-          })
-          .in('id', job.packageIds);
-
-        if (updateError) throw updateError;
-
-        if (job.directoryEntry) {
-          await saveToDirectory(job.directoryEntry);
-        }
-
-        if (job.emailPayload) {
-          try {
-            await fetch('/api/send-email', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(job.emailPayload),
-            });
-          } catch (emailErr) {
-            console.error('Failed to send queued pickup confirmation email:', emailErr);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to sync queued delivery, keeping in queue:', err);
-        remaining.push(job);
-      }
-    }
-
-    writeQueuedDeliveries(remaining);
-    setQueuedJobs(remaining);
-    setSyncing(false);
-
-    if (remaining.length < currentQueue.length) {
-      await onSaved();
-    }
-  }
-
   function resetForm() {
+    dynamic.reset();
+    setMediaReset(n => n + 1);
     setDeliveryPhotoFiles([]);
     setDeliveryPhotoPreviews([]);
     if (deliveryPhotoInputRef.current) deliveryPhotoInputRef.current.value = '';
@@ -376,110 +302,41 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
   async function handleDeliveryCheckout(e: React.FormEvent) {
     e.preventDefault();
+    if (submitLock.current || busyFields.current.size) return;
+    if (!navigator.onLine || !isOnline) { alert("Reconnect before saving delivery."); return; }
+    const payload = dynamic.prepareSubmission();
+    if (!payload) return;
     if (!selectedStaff) { alert('Select a delivering staff member first.'); return; }
-    const deliveredBy = selectedStaff.name;
     if (selectedPackageIds.length === 0) {
       alert('Please select at least one package to deliver.');
       return;
     }
 
+    submitLock.current = true;
     setLoading(true);
+    try {
+    const { data: auth, error: authError } = await supabase.auth.getUser();
+    if (authError || !auth.user) throw new Error("Sign in before saving delivery.");
     const hasSignature = signaturePadRef.current && !signaturePadRef.current.isEmpty();
     const signatureDataUrl = hasSignature ? (signaturePadRef.current?.toDataURL() ?? null) : null;
     const deliveredIso = new Date().toISOString();
     const selectedList = localPackages.filter((p) => selectedPackageIds.includes(p.id));
-    const resolvedRecipientName =
-      deliveryRecipient.trim() || selectedList[0]?.recipient_name || 'Unspecified Recipient';
+    if (selectedList.length !== selectedPackageIds.length || selectedList.some(p => p.status !== 'Pending')) throw new Error('Refresh and select pending packages again.');
+    const names = new Set(selectedList.map(p => p.recipient_name.trim().toLowerCase()));
+    const emails = new Set(selectedList.map(p => p.recipient_email?.trim().toLowerCase()).filter(Boolean));
+    if (names.size !== 1 || emails.size > 1) throw new Error('Select packages for the same addressee only.');
+    const resolvedRecipientName = selectedList[0]?.recipient_name || 'Unspecified Recipient';
     const resolvedPickedUpBy = deliveryRecipient.trim() || null;
     const resolvedPosition = deliveryPosition.trim() || null;
     const resolvedNotes = deliveryNotes.trim() || null;
 
-    const compressedPhotos: { blob: Blob; dataUrl: string }[] = [];
+    const compressedPhotos: { blob: Blob }[] = [];
     for (const file of deliveryPhotoFiles) {
       const compressedBlob = await compressImage(file);
-      const dataUrl = await blobToDataUrl(compressedBlob);
-      compressedPhotos.push({ blob: compressedBlob, dataUrl });
+      compressedPhotos.push({ blob: compressedBlob });
     }
 
-    const offlineNow =
-      (typeof window !== 'undefined' && !window.navigator.onLine) || !isOnline;
-
-    if (offlineNow) {
-      const job: QueuedDeliveryJob = {
-        id: `del-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        createdAt: new Date().toISOString(),
-        deliveredIso,
-        packageIds: [...selectedPackageIds],
-        recipientName: resolvedRecipientName,
-        pickedUpBy: resolvedPickedUpBy,
-        recipientEmail: deliveryEmail,
-        recipientPosition: resolvedPosition,
-        deliveredBy,
-        deliveredByStaffId: selectedStaff.id,
-        deliveredByPosition: selectedStaff.position,
-        notes: resolvedNotes,
-        signatureDataUrl,
-        photoDataUrls: compressedPhotos.map((item) => item.dataUrl),
-        emailPayload: deliveryEmail.trim()
-          ? {
-              type: 'delivery',
-              recipient_email: deliveryEmail,
-              recipient_name: selectedList[0]?.recipient_name || resolvedRecipientName,
-              signed_by: deliveryRecipient.trim() || null,
-              recipient_position: resolvedPosition,
-              notes: resolvedNotes,
-              timestamp: deliveredIso,
-              packages: selectedList.map((p) => ({
-                tracking_number: p.tracking_number,
-                carrier: `${p.carrier || ''} ${p.carrier_type ? `(${p.carrier_type})` : ''}`.trim(),
-                building: p.building,
-                room_number: p.room_number,
-                notes: p.notes,
-                photo_url: p.photo_url,
-              })),
-            }
-          : null,
-        directoryEntry:
-          deliveryEmail.trim() && deliveryRecipient.trim()
-            ? {
-                name: deliveryRecipient.trim(),
-                email: deliveryEmail,
-                building: selectedList[0]?.building,
-                room_number: selectedList[0]?.room_number,
-                position: resolvedPosition ?? undefined,
-              }
-            : undefined,
-      };
-
-      const nextQueue = [...readQueuedDeliveries(), job];
-      writeQueuedDeliveries(nextQueue);
-      setQueuedJobs(nextQueue);
-
-      const updatedLocalPkgs = localPackages.map((pkg) =>
-        selectedPackageIds.includes(pkg.id)
-          ? {
-              ...pkg,
-              status: 'Delivered' as const,
-              delivered_at: deliveredIso,
-              delivered_by: deliveredBy,
-              picked_up_by: resolvedPickedUpBy,
-              delivery_notes: resolvedNotes,
-              signature_url: signatureDataUrl ?? pkg.signature_url ?? null,
-            }
-          : pkg
-      );
-      setLocalPackages(updatedLocalPkgs);
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(CACHED_PACKAGES_KEY, JSON.stringify(updatedLocalPkgs));
-      }
-
-      setLoading(false);
-      resetForm();
-      alert(
-        'Offline: Delivery, photos, and signature saved locally. They will upload and sync to Supabase automatically when back online.'
-      );
-      return;
-    }
+    if (!navigator.onLine) throw new Error('Connection lost. Reconnect before saving.');
 
     const uploadedPhotoUrls: string[] = [];
     for (let i = 0; i < compressedPhotos.length; i++) {
@@ -502,62 +359,32 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
       uploadedPhotoUrls.push(publicURLData.publicUrl);
     }
 
-    const { data: deliveryData, error: deliveryError } = await supabase
-      .from('deliveries')
-      .insert([
-        {
-          recipient_name: resolvedRecipientName,
-          picked_up_by: resolvedPickedUpBy,
-          delivered_by: deliveredBy,
-          signature_url: signatureDataUrl,
-          photo_url: uploadedPhotoUrls[0] ?? null,
-          photo_urls: uploadedPhotoUrls,
-          notes: resolvedNotes,
-        },
-      ])
-      .select()
-      .single();
-
-    if (deliveryError) {
-      alert('Error saving delivery: ' + deliveryError.message);
-      setLoading(false);
-      return;
-    }
-
-    const { error: updateError } = await supabase
-      .from('packages')
-      .update({
-        delivery_id: deliveryData.id,
-        recipient_email: deliveryEmail,
-        recipient_position: resolvedPosition,
-        delivered_by: deliveredBy,
-        delivered_by_staff_id: selectedStaff.id,
-        delivered_by_position: selectedStaff.position,
-        picked_up_by: resolvedPickedUpBy,
-        delivered_at: deliveredIso,
-        delivery_notes: resolvedNotes,
-        status: 'Delivered',
-      })
-      .in('id', selectedPackageIds);
-
-    if (updateError) {
-      alert('Error updating packages: ' + updateError.message);
-      setLoading(false);
-      return;
-    }
+    const { error: deliveryError } = await supabase.rpc('submit_package_delivery', {
+      p_package_ids: selectedPackageIds,
+      p_recipient_name: resolvedRecipientName,
+      p_picked_up_by: resolvedPickedUpBy,
+      p_recipient_position: resolvedPosition,
+      p_staff_id: selectedStaff.id,
+      p_notes: resolvedNotes,
+      p_signature_url: signatureDataUrl,
+      p_photo_urls: uploadedPhotoUrls,
+      ...payload,
+    });
+    if (deliveryError) throw deliveryError;
+    setLocalPackages(prev => prev.filter(p => !selectedPackageIds.includes(p.id)));
 
     let emailSent = false;
     if (deliveryEmail.trim()) {
       const originalRecipientName = selectedList[0]?.recipient_name || resolvedRecipientName;
 
       if (deliveryRecipient.trim()) {
-        await saveToDirectory({
+        try { await saveToDirectory({
           name: deliveryRecipient.trim(),
           email: deliveryEmail,
           building: selectedList[0]?.building,
           room_number: selectedList[0]?.room_number,
           position: resolvedPosition ?? undefined,
-        });
+        }); } catch (err) { console.error("Delivery saved; directory update failed", err); }
       }
 
       const pickedUpPackages = selectedList.map((p) => ({
@@ -597,7 +424,9 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         : 'Batch delivery saved successfully!'
     );
     resetForm();
-    await onSaved();
+    try { await onSaved(); } catch (err) { console.error("Delivery saved; refresh failed", err); }
+    } catch (err) { alert("Delivery could not complete: " + ((err as {message?: string})?.message || String(err))); }
+    finally { submitLock.current = false; setLoading(false); }
   }
 
   const pendingPackages = localPackages.filter((p) => {
@@ -623,24 +452,14 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
                 : 'bg-amber-100 text-amber-900'
             }`}
           >
-            {isOnline ? 'Online' : 'Offline Mode (Saving Locally)'}
+            {isOnline ? 'Online' : 'Offline — reconnect to save'}
           </span>
         </div>
 
-        {queuedJobs.length > 0 && (
-          <button
-            type="button"
-            disabled={!isOnline || syncing}
-            onClick={() => void syncQueuedDeliveries()}
-            className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
-          >
-            {syncing
-              ? 'Syncing...'
-              : `Sync Pending Deliveries (${queuedJobs.length})`}
-          </button>
-        )}
+        {queuedJobs.length > 0 && <p role="status" className="text-sm text-amber-800">{queuedJobs.length} legacy queued delivery(s) preserved locally. Migration required before syncing.</p>}
       </div>
 
+      <fieldset disabled={loading} className="min-w-0 space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <EmailLookupInput
           directory={localDirectory}
@@ -652,7 +471,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         />
 
         <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Delivered By (Staff) *</label>
+          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('delivered_by', 'Released By (Staff)')} *</label>
           <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
             <option value="">{staffLoading ? 'Loading staff...' : 'Select staff member'}</option>
             {staff.map((member) => <option key={member.id} value={member.id}>{member.name} — {member.position}</option>)}
@@ -666,26 +485,28 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Recipient Email (for automated receipt)
+          {label('recipient_email', 'Addressee Email')} (for automated receipt)
         </label>
         <input
           type="email"
           value={deliveryEmail}
           onChange={(e) => setDeliveryEmail(e.target.value)}
           className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder="e.g. jdoe@hawaii.edu"
+          placeholder={placeholder('recipient_email', 'e.g. jdoe@hawaii.edu')}
+            inputMode={keyboard('recipient_email')}
         />
       </div>
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-2">
-          Select Pending Packages ({selectedPackageIds.length} selected):
+          {label('package_ids', 'Select Pending Packages')} ({selectedPackageIds.length} selected):
         </label>
         <input
           type="text"
           value={deliverySearch}
           onChange={(e) => setDeliverySearch(e.target.value)}
-          placeholder="Search recipient, building, carrier or internal tracking #..."
+          placeholder={placeholder('package_ids', 'Search recipient, building, carrier or internal tracking #...')}
+            inputMode={keyboard('package_ids')}
           className="mb-3 w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-gray-50 focus:outline-none"
         />
         <div className="max-h-64 overflow-y-auto border-2 border-gray-300 p-3.5 rounded-xl space-y-3 bg-gray-50/50">
@@ -740,7 +561,7 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          Delivery / Damage Photos (Up to {MAX_DELIVERY_PHOTOS} — {deliveryPhotoFiles.length} added)
+          {label('delivery_photos', 'Delivery / Damage Photos')} (Up to {MAX_DELIVERY_PHOTOS} — {deliveryPhotoFiles.length} added)
         </label>
         <input
           type="file"
@@ -780,20 +601,21 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
           <div>
             <label className="block text-base font-bold text-gray-900 mb-1.5">
-              Picked Up By
+              {label('picked_up_by', 'Picked Up By')}
             </label>
             <input
               type="text"
               value={deliveryRecipient}
               onChange={(e) => setDeliveryRecipient(e.target.value)}
               className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-              placeholder="Person signing"
+              placeholder={placeholder('picked_up_by', 'Person signing')}
+            inputMode={keyboard('picked_up_by')}
             />
           </div>
 
           <div>
             <label className="block text-base font-bold text-gray-900 mb-1.5">
-              Pickup Person’s Position
+              {label('recipient_position', 'Pickup Person’s Position')}
             </label>
             <select
               value={deliveryPosition}
@@ -801,8 +623,11 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
               className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
             >
               <option value="">Select position</option>
-              {POSITIONS.map((pos) => (
-                <option key={pos} value={pos}>{pos}</option>
+              {deliveryPosition && !positionOptions.some((pos) => pos.value === deliveryPosition) && (
+                <option value={deliveryPosition}>{deliveryPosition} (existing selection)</option>
+              )}
+              {positionOptions.map((pos) => (
+                <option key={pos.value} value={pos.value}>{pos.label}</option>
               ))}
             </select>
           </div>
@@ -810,20 +635,21 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
 
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">
-            Additional Comments
+            {label('delivery_notes', 'Additional Comments')}
           </label>
           <textarea
             rows={3}
             value={deliveryNotes}
             onChange={(e) => setDeliveryNotes(e.target.value)}
             className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-            placeholder="Any extra delivery notes or drop-off details..."
+            placeholder={placeholder('delivery_notes', 'Any extra delivery notes or drop-off details...')}
+            inputMode={keyboard('delivery_notes')}
           />
         </div>
 
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">
-            Recipient Signature (One signature for all selected packages)
+            {label('signature', 'Recipient Signature')} (One signature for all selected packages)
           </label>
           <div className="border-2 border-gray-400 rounded-xl bg-gray-50 p-3 flex flex-col items-center shadow-inner">
             <div className="w-full h-64 bg-white border-2 border-dashed border-gray-500 rounded-lg overflow-hidden relative">
@@ -853,16 +679,23 @@ export default function DeliveryTab({ packages, directory, onSaved }: Props) {
         </div>
       </div>
 
+      <div key={mediaReset} className="space-y-4">
+        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
+          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
+        ))}
+      </div>
+      {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
+      </fieldset>
       <button
         type="submit"
-        disabled={loading || syncing || staffLoading || !selectedStaff}
+        disabled={loading || mediaBusy || staffLoading || !selectedStaff || !isOnline}
         className="w-full bg-green-700 hover:bg-green-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading
           ? 'Processing...'
           : isOnline
             ? 'Complete Batch Delivery & Send Receipt'
-            : 'Save Delivery Offline (Queue for Sync)'}
+            : 'Reconnect to Save Delivery'}
       </button>
     </form>
   );

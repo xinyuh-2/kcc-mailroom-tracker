@@ -207,7 +207,8 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
               <th className="p-3">Tracking</th>
               <th className="p-3">Received</th>
               <th className="p-3">Picked Up By</th>
-              <th className="p-3">Delivered</th>
+              <th className="p-3">Released (HST)</th>
+              <th className="p-3">Release Method</th>
               <th className="p-3">Intake Photo</th>
               <th className="p-3">Delivery Photo</th>
               <th className="p-3">Signature</th>
@@ -220,7 +221,11 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
               const intakePhotos = getIntakePhotoUrls(p);
               const deliveryPhotos = getDeliveryPhotoUrls(p);
               const pickedUpBy = getPickedUpBy(p);
-
+               const releaseMethod = (
+  p as PackageItem & {
+    release_method?: string | null;
+  }
+).release_method;
               return (
                 <tr key={p.id} className="border-b border-gray-200 hover:bg-gray-50">
                   <td className="p-3">
@@ -268,10 +273,14 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
                       <span className="text-gray-400">—</span>
                     )}
                   </td>
-                  <td className="p-3 text-sm">
-                    {intakePhotos.length > 0 ? (
-                      <button
-                        type="button"
+                  <td className="p-3 text-sm font-semibold">
+  {releaseMethod || '—'}
+</td>
+
+<td className="p-3 text-sm">
+  {intakePhotos.length > 0 ? (
+    <button
+      type="button"
                         onClick={() => {
                           setOcrResults({});
                           setSelectedPhotos({

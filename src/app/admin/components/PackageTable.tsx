@@ -5,7 +5,12 @@ import type {
   PackageStatus,
 } from '../types';
 
-import { formatDateTime } from '@/lib/media';
+function formatDateTime(value?: string | null) {
+  if (!value || !Number.isFinite(Date.parse(value))) return '—';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Pacific/Honolulu', dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(value));
+}
 
 interface PackageTableProps {
   loading: boolean;
@@ -94,11 +99,11 @@ export default function PackageTable({
             </th>
 
             <th className="py-2.5 px-2 font-extrabold">
-              Carrier Tracking #
+              Company Tracking #
             </th>
 
             <th className="py-2.5 px-2 font-extrabold">
-              Recipient
+              Addressee
             </th>
 
             <th className="py-2.5 px-2 font-extrabold">
@@ -110,9 +115,15 @@ export default function PackageTable({
             </th>
 
             <th className="py-2.5 px-2 font-extrabold">
-              Received
+              Intake / Received (HST)
             </th>
 
+            <th className="py-2.5 px-2 font-extrabold">
+              Released (HST)
+            </th>
+            <th className="py-2.5 px-2 font-extrabold">
+              Release Method
+            </th>
             <th className="py-2.5 px-2 font-extrabold">
               Delivered By
             </th>
@@ -271,7 +282,8 @@ export default function PackageTable({
                 {/* Received Information */}
                 <td className="py-2.5 px-2 text-xs">
                   <div>
-                    {formatDateTime(pkg.received_at)}
+                    {formatDateTime(pkg.intake_completed_at || pkg.received_at)}
+                    {isUnattended && !pkg.intake_completed_at && <div className="text-gray-500">Report / received time</div>}
                   </div>
 
                   <div className="text-gray-500 font-semibold">
@@ -284,6 +296,12 @@ export default function PackageTable({
                   )}
                 </td>
 
+                <td className="py-2.5 px-2 text-xs whitespace-nowrap">
+                  {formatDateTime(pkg.delivered_at)}
+                </td>
+                <td className="py-2.5 px-2 text-xs font-semibold">
+                  {pkg.release_method || (pkg.external_pickup_id ? 'External Pickup' : pkg.delivery_id ? 'Internal Delivery' : '—')}
+                </td>
                 {/* Delivering Staff */}
                 <td className="py-2.5 px-2 text-xs">
                   <div className="font-semibold text-gray-900">
@@ -305,7 +323,7 @@ export default function PackageTable({
                 <td className="py-2.5 px-2">
                   <select
                     value={pkg.status || 'Pending'}
-                    disabled={updatingRowId === idStr}
+                    disabled={updatingRowId === idStr || Boolean(pkg.external_pickup_id || pkg.delivery_id)}
                     onChange={(e) => {
                       const nextStatus = e.target.value;
 
