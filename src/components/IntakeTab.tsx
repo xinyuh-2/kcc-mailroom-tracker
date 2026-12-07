@@ -520,8 +520,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     setLastInternalNumber('');
     try {
 
-    const { data: auth, error: authError } = await supabase.auth.getUser();
-    if (authError || !auth.user) throw new Error('Sign in with an authorized mailroom account before saving.');
+
     const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
     const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
     const nowIso = new Date().toISOString();
