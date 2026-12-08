@@ -607,9 +607,9 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     return <p role="alert" className="p-4 text-red-700">Intake configuration is missing an essential field. Ask a manager to restore it before logging packages.</p>;
   }
   return (
-    <form onSubmit={handleIntake} className="space-y-5 bg-white p-7 rounded-xl shadow-lg border border-gray-200">
+    <form onSubmit={handleIntake} className="w-full min-w-0 space-y-4 sm:space-y-5 bg-white p-3 sm:p-7 rounded-xl shadow-lg border border-gray-200">
       <div className="flex flex-wrap justify-between items-center gap-3 border-b pb-3">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-xl font-extrabold text-gray-900">Incoming Package Intake</h2>
           <span
             className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${
@@ -675,20 +675,20 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           {label('tracking_number', 'Tracking Number / Barcode')} *
         </label>
-        <div className="flex gap-2.5">
+        <div className="flex flex-col sm:flex-row gap-2.5">
           <input
             type="text"
             value={trackingNum}
             onChange={(e) => setTrackingNum(e.target.value)}
             required
-            className="flex-1 p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+            className="w-full min-w-0 sm:flex-1 p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
             placeholder={placeholder('tracking_number', 'Scan or type tracking #')}
             inputMode={keyboard('tracking_number')}
           />
           <button
             type="button"
             onClick={isScanning ? stopScanner : startScanner}
-            className={`px-5 py-3 rounded-lg font-bold text-base text-white shadow ${
+            className={`w-full sm:w-auto sm:shrink-0 px-5 py-3 rounded-lg font-bold text-base text-white shadow ${
               isScanning ? 'bg-red-700 hover:bg-red-800' : 'bg-gray-900 hover:bg-black'
             }`}
           >
@@ -724,7 +724,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 bg-gray-900 px-3 py-2 text-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-gray-900 px-3 py-2 text-white">
               <span className="text-xs font-semibold text-gray-300">
                 Keep the entire barcode visible and move slowly until focused.
               </span>
@@ -763,7 +763,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             value={recipient}
             onChange={(e) => setRecipient(e.target.value)}
             required
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+            className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
             placeholder={placeholder('recipient_name', 'e.g. John Doe')}
             inputMode={keyboard('recipient_name')}
           />
@@ -784,7 +784,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           type="email"
           value={recipientEmail}
           onChange={(e) => setRecipientEmail(e.target.value)}
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+          className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
           placeholder={placeholder('recipient_email', 'e.g. jdoe@hawaii.edu (auto-saves for future lookups)')}
             inputMode={keyboard('recipient_email')}
         />
@@ -796,10 +796,10 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           <select
             value={carrier}
             onChange={(e) => setCarrier(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
+            className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
             {!companyOptions.some((item) => item.value === carrier) && (
-              <option value={carrier} disabled>Choose an available option</option>
+              <option value={carrier} disabled>Select an option</option>
             )}
             {companyOptions.map((item) => (
               <option key={item.value} value={item.value}>{item.label}</option>
@@ -812,7 +812,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
               onChange={(e) => setCustomCarrier(e.target.value)}
               required
               placeholder="Enter custom carrier..."
-              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
+              className="mt-2.5 w-full min-w-0 max-w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
             />
           )}
         </div>
@@ -823,10 +823,10 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           <select
             value={building}
             onChange={(e) => setBuilding(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
+            className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
           >
             {!buildingOptions.some((item) => item.value === building) && (
-              <option value={building} disabled>Choose an available option</option>
+              <option value={building} disabled>Select an option</option>
             )}
             {buildingOptions.map((item) => (
               <option key={item.value} value={item.value}>{item.label}</option>
@@ -841,7 +841,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             type="text"
             value={roomNumber}
             onChange={(e) => setRoomNumber(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+            className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
             placeholder={placeholder('room_number', 'e.g. 102 or 204B')}
             inputMode={keyboard('room_number')}
           />
@@ -854,7 +854,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           <div role="group" aria-label="Receiving staff" className="space-y-2 border-2 border-gray-400 rounded-lg p-3 max-h-64 overflow-y-auto">
             {staffLoading && <p>Loading staff...</p>}
             {staff.map(member => (
-              <label key={member.id} className="flex items-center gap-3 p-2 rounded hover:bg-gray-100 cursor-pointer">
+              <label key={member.id} className="flex flex-wrap items-center gap-3 p-2 rounded hover:bg-gray-100 cursor-pointer">
                 <input type="checkbox" checked={staffIds.includes(member.id)} disabled={staffLoading || loading}
                   onChange={e => { const checked = e.target.checked; setStaffIds(previous => checked ? [...new Set([...previous, member.id])] : previous.filter(id => id !== member.id)); }}
                   className="h-5 w-5" />
@@ -875,7 +875,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           rows={2}
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
+          className="w-full min-w-0 max-w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
           placeholder={placeholder('notes', 'e.g. Fragile, oversized box, perishable...')}
             inputMode={keyboard('notes')}
         />

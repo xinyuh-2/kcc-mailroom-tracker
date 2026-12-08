@@ -194,7 +194,7 @@ export default function PackageTrackerApp() {
       <main
   className={`${
     activeView === 'log' ? 'max-w-7xl' : 'max-w-3xl'
-  } mx-auto px-3 sm:px-4 pt-4`}
+  } w-full min-w-0 mx-auto px-2 sm:px-4 pt-2 sm:pt-4`}
 >
         {activeView === 'intake' && (
           <IntakeTab directory={directory} onSaved={refreshAll} />

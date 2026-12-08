@@ -24,7 +24,7 @@ export default function ConfiguredLayout({
     .sort((a, b) => a.display_order - b.display_order);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 w-full space-y-4 sm:space-y-5">
       {sections.map(section => {
         const fields = [...section.fields]
           .filter(field => field.visible)
@@ -36,9 +36,9 @@ export default function ConfiguredLayout({
           <fieldset
             key={section.section_key}
             disabled={disabled}
-            className="min-w-0 rounded-xl border border-gray-200 p-4"
+            className="min-w-0 w-full rounded-xl border border-gray-200 p-2 sm:p-4"
           >
-            <legend className="px-2 text-lg font-semibold">
+            <legend className="max-w-full px-1 sm:px-2 text-base sm:text-lg font-semibold break-words">
               {section.section_name}
             </legend>
 
