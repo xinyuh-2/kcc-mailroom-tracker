@@ -27,15 +27,6 @@ function formatUnattendedNotes(rawNotes: string): string {
   return `[UNATTENDED PACKAGE] ${trimmed}`;
 }
 
-async function notifyMailroom(payload: Record<string, unknown>) {
-  const response = await fetch('/api/send-email', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, type: 'unattended_intake', is_unattended: true }),
-  });
-  if (!response.ok) throw new Error(`Notification failed (${response.status}): ${await response.text()}`);
-}
-
 export default function SecurityGuardTab(props: Props) {
   const { configuration, loading, error } = useFormConfiguration('security_guard');
   if (!configuration?.enabled) return <p role="alert">{loading ? 'Loading configuration…' : error || 'Ask a manager to publish the security report form.'}</p>;
@@ -173,7 +164,6 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
     setLoading(true);
     try {
     const finalNotes = formatUnattendedNotes(field('notes') ? notes : '');
-    const nowIso = new Date().toISOString();
     const compressedPhotos = await Promise.all((field('intake_photos') ? photoFiles : []).map(async file => ({ blob: await compressImage(file) })));
     const uploadedPhotoUrls: string[] = [];
     for (let i = 0; i < compressedPhotos.length; i++) {
@@ -197,8 +187,6 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
       uploadedPhotoUrls.push(publicUrlData.publicUrl);
     }
 
-    const primaryPhotoUrl = uploadedPhotoUrls[0] ?? null;
-
     const { data: packageId, error } = await supabase.rpc('submit_security_guard_report', {
       p_guard_id: guard.id,
       p_found_building: finalFoundBuilding,
@@ -214,30 +202,8 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
       const result = await supabase.from('packages').select('internal_tracking_number').eq('id', packageId).single();
       if (!result.error) internalNumber = result.data?.internal_tracking_number || '';
     } catch (err) { console.error('Report saved; tracking lookup failed:', err); }
-    let emailSent = false;
-    try {
-      await notifyMailroom({
-        recipient_name: 'Unknown',
-        timestamp: nowIso,
-        packages: [{
-          internal_tracking_number: internalNumber,
-          tracking_number: '',
-          carrier: 'Unknown',
-          building: finalFoundBuilding,
-          room_number: '',
-          found_building: finalFoundBuilding,
-          found_location: foundLocation.trim(),
-          stored_location: (field('stored_location') ? storedLocation.trim() : ''),
-          received_by: guard.name,
-          review_status: 'Awaiting Review',
-          notes: finalNotes,
-          photo_url: primaryPhotoUrl,
-        }],
-      });
-      emailSent = true;
-    } catch (err) { console.error('Mailroom notification failed:', err); }
     resetForm();
-    alert(`Report saved: ${internalNumber || 'Tracking number unavailable'}. ${emailSent ? 'Mailroom notification accepted.' : 'Email failed. Notify the mailroom manually; do not resubmit.'}`);
+    alert(`Report saved successfully: ${internalNumber || 'Tracking number unavailable'}. Awaiting manager review.`);
     try { await onSaved(); } catch (err) { console.error('Report saved; refresh failed:', err); }
     } catch (err) {
       console.error(err);
@@ -312,8 +278,11 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
               case 'notes': return textField(notes, setNotes);
               case 'intake_photos': return (<div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          {f.field_label} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
+          {f.field_label}
         </label>
+        <p className="text-sm text-gray-600 mb-2">
+          {f.help_text || 'Take a photo of the package where it was originally found, before moving it.'}
+        </p>
         <input
           type="file"
           accept="image/*"
@@ -323,6 +292,9 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
           onChange={handlePhotoSelect}
           className="block w-full text-base font-semibold text-gray-800 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-bold file:bg-blue-100 file:text-blue-900 hover:file:bg-blue-200 cursor-pointer"
         />
+        <p className="mt-1 text-xs text-gray-500">
+          {photoFiles.length}/{MAX_INTAKE_PHOTOS} photos added
+        </p>
         {photoPreviews.length > 0 && (
           <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
             {photoPreviews.map((src, idx) => (

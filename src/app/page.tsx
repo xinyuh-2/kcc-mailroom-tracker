@@ -8,11 +8,18 @@ import SecurityGuardTab from '@/components/SecurityGuardTab';
 import DeliveryTab from '@/components/DeliveryTab';
 import ExternalPickupTab from '@/components/ExternalPickupTab';
 import PackageLogTable from '@/components/PackageLogTable';
+import WorkspaceNavigation from '@/components/WorkspaceNavigation';
+import { DEFAULT_WORKSPACE_CONFIG } from '@/lib/workspaceDefaults';
+import type { WorkspaceModuleKey } from '@/types/workspaceConfig';
 
-type AppView = 'intake' | 'security' | 'delivery' | 'external-pickup'|'log';
+type AppView = WorkspaceModuleKey;
 
 export default function PackageTrackerApp() {
-  const [activeView, setActiveView] = useState<AppView>('intake');
+  const configuration = DEFAULT_WORKSPACE_CONFIG;
+
+const [activeView, setActiveView] = useState<AppView>(
+  configuration.default_view
+);
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
 
@@ -111,186 +118,114 @@ export default function PackageTrackerApp() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-gray-900 pb-24">
-      {/* Top AppSheet-style Header */}
+
+      {/* Employee Portal Header */}
       <header className="sticky top-0 z-20 bg-white border-b-2 border-slate-200 px-4 py-3.5 shadow-sm">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-blue-950 leading-tight">
-              Mailroom Tracker
+
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-blue-950 leading-tight break-words">
+              {configuration.title}
             </h1>
-            <p className="text-sm font-bold text-slate-600">
-              {pendingCount} pending on shelf
-            </p>
+
+            {configuration.subtitle && (
+              <p className="text-sm text-slate-600 break-words">
+                {configuration.subtitle}
+              </p>
+            )}
+
+            {configuration.show_pending_count && (
+              <p className="text-sm font-bold text-slate-600">
+                {pendingCount} pending on shelf
+              </p>
+            )}
           </div>
 
-          {/* Top switcher for larger screens */}
-          <div className="hidden lg:flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('intake')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'intake'
-                  ? 'bg-blue-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Intake
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('security')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'security'
-                  ? 'bg-rose-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Security
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('delivery')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'delivery'
-                  ? 'bg-green-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Delivery
-            </button>
-            <button
-  type="button"
-  onClick={() => setActiveView('external-pickup')}
-  className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-    activeView === 'external-pickup'
-      ? 'bg-indigo-700 text-white'
-      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-  }`}
->
-  External Pickup
-</button>
-            <button
-              type="button"
-              onClick={() => setActiveView('log')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'log'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Log ({packages.length})
-            </button>
-            <a
-              href="/admin"
-              className="px-4 py-2 rounded-lg font-bold text-sm bg-gray-900 text-white hover:bg-black"
-            >
-              Manager Admin
-            </a>
-          </div>
+          {/* Desktop Navigation */}
+          <WorkspaceNavigation
+            configuration={configuration}
+            activeView={activeView}
+            setActiveView={setActiveView}
+            packageCount={packages.length}
+            variant="desktop"
+          />
+
         </div>
       </header>
 
-      {/* Main Scrollable View */}
+      {/* Workspace Announcement */}
+      {configuration.announcement_enabled &&
+        configuration.announcement.trim() && (
+          <div className="max-w-7xl mx-auto px-2 sm:px-4 pt-4">
+            <div
+              role="status"
+              className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-950"
+            >
+              <p className="text-sm font-bold mb-1">
+                Announcement
+              </p>
+
+              <p className="text-sm whitespace-pre-wrap break-words">
+                {configuration.announcement}
+              </p>
+            </div>
+          </div>
+        )}
+
+      {/* Main Workspace */}
       <main
-  className={`${
-    activeView === 'log' ? 'max-w-7xl' : 'max-w-3xl'
-  } w-full min-w-0 mx-auto px-2 sm:px-4 pt-2 sm:pt-4`}
->
+        className={`${
+          activeView === 'log'
+            ? 'max-w-7xl'
+            : 'max-w-3xl'
+        } w-full min-w-0 mx-auto px-2 sm:px-4 pt-2 sm:pt-4`}
+      >
+
         {activeView === 'intake' && (
-          <IntakeTab directory={directory} onSaved={refreshAll} />
+          <IntakeTab
+            directory={directory}
+            onSaved={refreshAll}
+          />
         )}
 
         {activeView === 'security' && (
-          <SecurityGuardTab directory={directory} onSaved={refreshAll} />
+          <SecurityGuardTab
+            directory={directory}
+            onSaved={refreshAll}
+          />
         )}
 
         {activeView === 'delivery' && (
-          <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />
+          <DeliveryTab
+            packages={packages}
+            directory={directory}
+            onSaved={refreshAll}
+          />
         )}
-{activeView === 'external-pickup' && (
-  <ExternalPickupTab onSaved={refreshAll} />
-)}
-{activeView === 'log' && (
-  <PackageLogTable packages={packages} />
-)}
+
+        {activeView === 'external-pickup' && (
+          <ExternalPickupTab
+            onSaved={refreshAll}
+          />
+        )}
+
+        {activeView === 'log' && (
+          <PackageLogTable
+            packages={packages}
+          />
+        )}
+
       </main>
 
-      {/* AppSheet-style Bottom Navigation Bar for iPhone */}
-      <nav
-        aria-label="App views"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-5 shadow-lg"
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('intake');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'intake'
-              ? 'bg-blue-50 text-blue-800 border-t-4 border-t-blue-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Intake
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('security');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'security'
-              ? 'bg-rose-50 text-rose-800 border-t-4 border-t-rose-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Security
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('delivery');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'delivery'
-              ? 'bg-green-50 text-green-800 border-t-4 border-t-green-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Delivery
-        </button>
-        <button
-  type="button"
-  onClick={() => {
-    setActiveView('external-pickup');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }}
-  className={`py-3.5 text-center text-xs font-extrabold border-r border-slate-200 ${
-    activeView === 'external-pickup'
-      ? 'bg-indigo-50 text-indigo-800 border-t-4 border-t-indigo-700'
-      : 'text-slate-700'
-  }`}
->
-  External Pickup
-</button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('log');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold ${
-            activeView === 'log'
-              ? 'bg-slate-100 text-slate-950 border-t-4 border-t-slate-900'
-              : 'text-slate-700'
-          }`}
-        >
-          Log ({packages.length})
-        </button>
-      </nav>
+      {/* Mobile Navigation */}
+      <WorkspaceNavigation
+        configuration={configuration}
+        activeView={activeView}
+        setActiveView={setActiveView}
+        packageCount={packages.length}
+        variant="mobile"
+      />
+
     </div>
   );
 }

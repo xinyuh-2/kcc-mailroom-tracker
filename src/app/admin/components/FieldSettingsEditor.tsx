@@ -12,6 +12,7 @@ import type {
 type FieldChanges = Partial<
   Pick<
     FormFieldRow,
+    | 'field_label'
     | 'placeholder'
     | 'help_text'
     | 'keyboard_type'
@@ -64,6 +65,8 @@ export default function FieldSettingsEditor({
 
   const [expanded, setExpanded] = useState(false);
 
+  const [fieldLabel, setFieldLabel] = useState(field.field_label);
+
   const [placeholder, setPlaceholder] = useState(
     field.placeholder || ''
   );
@@ -103,6 +106,11 @@ export default function FieldSettingsEditor({
 
     setLocalError('');
 
+    if (!fieldLabel.trim()) {
+      setLocalError('Field label cannot be empty.');
+      return;
+    }
+
     const order = Number(displayOrder);
 
     if (
@@ -134,6 +142,7 @@ export default function FieldSettingsEditor({
     }
 
     const changes: FieldChanges = {
+      field_label: fieldLabel.trim(),
       display_order: order,
       section_id: sectionId,
     };
@@ -157,6 +166,7 @@ export default function FieldSettingsEditor({
   }
 
   function resetSettings() {
+    setFieldLabel(field.field_label);
     setPlaceholder(field.placeholder || '');
     setHelpText(field.help_text || '');
     setKeyboardType(field.keyboard_type);
@@ -191,6 +201,21 @@ export default function FieldSettingsEditor({
               {localError}
             </div>
           )}
+
+          <div>
+            <label className="mb-1 block text-sm font-medium">
+              Field Label
+            </label>
+            <input
+              className={inputClass}
+              value={fieldLabel}
+              disabled={saving}
+              onChange={(event) => setFieldLabel(event.target.value)}
+            />
+            <p className="mt-1 text-xs text-gray-500">
+              Display name shown to employees. The underlying field key stays unchanged.
+            </p>
+          </div>
 
           {supportsKeyboard && (
             <>

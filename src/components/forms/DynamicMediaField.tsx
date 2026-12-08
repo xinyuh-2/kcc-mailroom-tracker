@@ -63,16 +63,44 @@ export default function DynamicMediaField({ field, value, onChange, error, disab
   }
 
   if (!field.visible) return null;
-  return <div className="space-y-2">
-    <label htmlFor={id} className="block text-sm font-medium">{field.field_label}{field.required && <span className="text-red-600"> *</span>}</label>
+  return <div className="space-y-2"><label
+  htmlFor={id}
+  className="block text-base font-bold text-gray-900 mb-1.5"
+>
+    {field.field_label}{field.required && <span className="text-red-600"> *</span>}</label>
     {signature && paths.length === 0 ? <>
       <canvas id={id} ref={canvas} width={600} height={200} aria-label={field.field_label} className="w-full rounded-lg border border-gray-400 bg-white touch-none"
         onPointerDown={e => { if (blocked) return; const c = e.currentTarget; const r = c.getBoundingClientRect(); const ctx = c.getContext('2d'); if (!ctx) return; c.setPointerCapture(e.pointerId); drawing.current = true; ctx.strokeStyle = '#111827'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo((e.clientX-r.left)*c.width/r.width, (e.clientY-r.top)*c.height/r.height); }}
         onPointerMove={e => { if (!drawing.current || blocked) return; const c = e.currentTarget; const r = c.getBoundingClientRect(); const ctx = c.getContext('2d'); if (!ctx) return; ctx.lineTo((e.clientX-r.left)*c.width/r.width, (e.clientY-r.top)*c.height/r.height); ctx.stroke(); setHasInk(true); }}
         onPointerUp={() => { drawing.current = false; }} onPointerCancel={() => { drawing.current = false; }} onLostPointerCapture={() => { drawing.current = false; }} />
       <div className="flex gap-2"><button type="button" disabled={blocked} onClick={clearCanvas} className="rounded border px-3 py-2">Clear</button><button type="button" disabled={blocked || !hasInk} className="rounded bg-blue-700 px-3 py-2 text-white disabled:opacity-50" onClick={() => { canvas.current?.toBlob(blob => { if (blob) void upload([new File([blob], 'signature.png', { type: 'image/png' })]); else setMessage('Could not capture signature.'); }, 'image/png'); }}>Save signature</button></div>
-    </> : !signature && paths.length < max ? <input id={id} type="file" accept={allowed.join(',')} multiple={max-paths.length > 1} disabled={blocked} onChange={e => { const files = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; void upload(files); }} className="block w-full text-sm" /> : null}
-    {paths.map((path, index) => <div key={path} className="flex items-center justify-between rounded border p-2 text-sm"><span>{signature ? 'Signature saved' : `Attachment ${index + 1} (${path.split('.').pop()})`}</span><button type="button" disabled={blocked} className="text-red-700" onClick={() => { onChange(paths.filter(p => p !== path)); setHasInk(false); }}>Remove</button></div>)}
+    </> : !signature && paths.length < max ? <input id={id} type="file" accept={allowed.join(',')} multiple={max-paths.length > 1} disabled={blocked} onChange={e => { const files = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; void upload(files); }} className="block w-full min-w-0 text-base font-semibold text-gray-800 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-bold file:bg-blue-100 file:text-blue-900 hover:file:bg-blue-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" /> : null}
+   
+{paths.map((path, index) => (
+  <div
+    key={path}
+    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-gray-300 bg-gray-50 p-3 shadow-sm"
+  >
+    <span className="text-sm font-bold text-gray-700">
+      {signature
+        ? 'Signature saved'
+        : `${field.field_type === 'photo' ? 'Photo' : 'Attachment'} ${index + 1} (${path.split('.').pop()?.toUpperCase()})`}
+    </span>
+
+    <button
+      type="button"
+      disabled={blocked}
+      className="text-xs font-bold text-red-700 hover:text-red-900 underline disabled:opacity-50"
+      onClick={() => {
+        onChange(paths.filter(p => p !== path));
+        setHasInk(false);
+      }}
+    >
+      Remove
+    </button>
+  </div>
+))}
+
     <p className="text-xs text-gray-500">{paths.length}/{max} saved. Maximum 10 MB per file.</p>
     {busy && <p role="status">Uploading…</p>}
     {field.help_text && <p className="text-xs text-gray-500">{field.help_text}</p>}
