@@ -6,7 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { useFormConfiguration } from '@/hooks/useFormConfiguration';
 import { useDynamicForm } from '@/hooks/useDynamicForm';
 import type { FormConfiguration } from '@/types/formConfig';
-import DynamicSection from './forms/DynamicSection';
+import ConfiguredLayout from './forms/ConfiguredLayout';
 import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
 import DynamicRosterField from './forms/DynamicRosterField';
 import DynamicMediaField from './forms/DynamicMediaField';
@@ -30,7 +30,7 @@ const LABELS: Record<Key, string> = { addressee_name: 'Addressee Name', departme
 export default function ExternalPickupTab({ onSaved }: { onSaved?: () => void | Promise<void> }) {
   const { configuration, loading, error } = useFormConfiguration('external_pickup');
   if (loading) return <p>Loading pickup configuration...</p>;
-  if (!configuration?.enabled) return <p>{error || 'Sign in and ask a manager to publish the pickup configuration.'}</p>;
+  if (!configuration?.enabled) return <p>{error || 'Ask a manager to publish the pickup configuration.'}</p>;
   return <ConfiguredPickup key={`${configuration.form_key}:${configuration.version}`} configuration={configuration} onSaved={onSaved} />;
 }
 
@@ -170,7 +170,7 @@ function togglePackage(pkg: PickupPackage) {
       ...EMPTY,
       addressee_name: pkg.recipient_name || '',
       email: pkg.recipient_email || '',
-      building: fields.find(f => f.field_key === 'building')?.options.some(o => o.active && o.value === pkg.building) ? pkg.building || '' : '',
+      building: fields.find(f => f.field_key === 'building')?.field_type !== 'dropdown' || fields.find(f => f.field_key === 'building')?.options.some(o => o.active && o.value === pkg.building) ? pkg.building || '' : '',
       room_number: pkg.room_number || '',
     });
   }
@@ -203,11 +203,10 @@ function togglePackage(pkg: PickupPackage) {
     busy.current = true; setSaving(true);
     let uploadedPath: string | null = null;
     try {
-      const { data: auth, error: authError } = await supabase.auth.getUser();
-      if (authError || !auth.user) throw new Error('Sign in with an authorized mailroom account first.');
+      const { data: { session } } = await supabase.auth.getSession();
       if (hasSignature && pad) {
         const blob = await (await fetch(pad.toDataURL('image/png'))).blob();
-        const path = `${auth.user.id}/${crypto.randomUUID()}.png`;
+        const path = `${session?.user.id ?? 'anonymous'}/${crypto.randomUUID()}.png`;
         const { error: uploadError } = await supabase.storage.from('external-pickup-signatures').upload(path, blob, { contentType: 'image/png', upsert: false });
         if (uploadError) throw uploadError;
         uploadedPath = path;
@@ -257,35 +256,36 @@ function togglePackage(pkg: PickupPackage) {
             ))}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {KEYS.map(key => {
-            const f = fields.find(item => item.field_key === key);
-            if (!f) return null;
-            return <label key={key} className={key === 'addressee_name' || key === 'email' ? 'sm:col-span-2' : ''}>
+        <ConfiguredLayout
+          configuration={configuration}
+          disabled={saving}
+          renderSystemField={f => {
+            if (f.field_key === 'signature') return <div>
+              <p className="mb-2 font-semibold">{f.field_label || 'Signature'}{f.required ? ' *' : ''}</p>
+              <canvas ref={canvasRef} aria-label="Signature pad" className="block h-40 w-full touch-none rounded-lg border border-gray-400 bg-white" />
+              <button type="button" onClick={() => padRef.current?.clear()} className="mt-2 text-sm text-blue-700 underline">Clear signature</button>
+            </div>;
+            const key = KEYS.find(k => k === f.field_key);
+            if (!key) return null;
+            const change = (value: string) => setValues(v => ({ ...v, [key]: value }));
+            return <label>
               <span className="mb-1 block font-semibold">{f.field_label || LABELS[key]}{f.required ? ' *' : ''}</span>
-              {key === 'department' || key === 'building' ? (
-                <select className={inputClass} value={values[key]} required={f.required} onChange={e => setValues(v => ({ ...v, [key]: e.target.value }))}>
+              {f.field_type === 'dropdown' ? (
+                <select className={inputClass} value={values[key]} required={f.required} onChange={e => change(e.target.value)}>
                   <option value="">Select {LABELS[key].toLowerCase()}</option>
                   {f.options.filter(o => o.active).sort((a,b) => a.display_order-b.display_order).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
-              ) : <input className={inputClass} type={key === 'email' ? 'email' : 'text'} value={values[key]} required={f.required} placeholder={f.placeholder ?? (key === 'room_number' ? 'e.g. 204B' : LABELS[key])} onChange={e => setValues(v => ({ ...v, [key]: e.target.value }))} />}
+              ) : f.field_type === 'textarea' ? (
+                <textarea className={inputClass} value={values[key]} required={f.required} placeholder={f.placeholder ?? LABELS[key]} onChange={e => change(e.target.value)} />
+              ) : <input className={inputClass} type={key === 'email' ? 'email' : 'text'} value={values[key]} required={f.required} placeholder={f.placeholder ?? LABELS[key]} onChange={e => change(e.target.value)} />}
               {f.help_text && <span className="text-xs text-gray-500">{f.help_text}</span>}
             </label>;
-          })}
-        </div>
-        <div className="grid gap-4 border-t pt-4 sm:grid-cols-2">
-          {signatureVisible && <div>
-            <p className="mb-2 font-semibold">{signature?.field_label || 'Signature'}{signature?.required ? ' *' : ''}</p>
-            <canvas ref={canvasRef} aria-label="Signature pad" className="block h-40 w-full touch-none rounded-lg border border-gray-400 bg-white" />
-            <button type="button" onClick={() => padRef.current?.clear()} className="mt-2 text-sm text-blue-700 underline">Clear signature</button>
+          }}
+          renderCustomField={field => <div key={`${field.field_key}:${mediaReset}`}>
+            {renderCustomField({ field, value: dynamic.values[field.field_key], error: dynamic.errors[field.field_key], onChange: value => dynamic.setValue(field.field_key, value), disabled: saving })}
           </div>}
-          <div className="self-center"><p className="font-semibold">Pickup Policy</p><p className="mt-1 text-sm">Only the addressee is authorized to pick up their package.</p></div>
-        </div>
-        <div key={mediaReset} className="space-y-4">
-          {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
-            <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={saving} renderField={renderCustomField} />
-          ))}
-        </div>
+        />
+        <div><p className="font-semibold">Pickup Policy</p><p className="mt-1 text-sm">Only the addressee is authorized to pick up their package.</p></div>
         {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
         <p className="text-sm text-gray-500">Date and time automatically recorded upon submission (HST).</p>
         <button type="submit" disabled={saving || mediaBusy || packagesLoading || !selectedPackageIds.length} className="w-full rounded-lg bg-green-700 p-3 font-bold text-white disabled:opacity-50">{saving ? 'Saving...' : 'Confirm Batch Pickup'}</button>

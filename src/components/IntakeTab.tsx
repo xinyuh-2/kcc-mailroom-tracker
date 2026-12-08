@@ -9,29 +9,12 @@ import { saveToDirectory } from '@/lib/directory';
 import { useFormConfiguration } from '@/hooks/useFormConfiguration';
 import { useDynamicForm } from '@/hooks/useDynamicForm';
 import type { FormConfiguration } from '@/types/formConfig';
-import DynamicSection from './forms/DynamicSection';
+import ConfiguredLayout from './forms/ConfiguredLayout';
 import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
 import DynamicRosterField from './forms/DynamicRosterField';
 import DynamicMediaField from './forms/DynamicMediaField';
 
 const CARRIERS = ['Amazon', 'USPS', 'UPS', 'FedEx', 'DHL', 'OnTrac/Lasership', 'Internal Campus', 'Other'];
-const CARRIERS_TYPES = [
-  'Ground',
-  'First class',
-  'Priority Mail',
-  'Express',
-  'Media Mail',
-  'Next Day Air',
-  'SurePost',
-  'Home Delivery',
-  'Freight',
-  'International and domestic priority shipping',
-  'Direct deliveries via Amazon drivers',
-  'Ground Advantage',
-  'Regional commerce carriers',
-  'Internal Campus',
-  'Other',
-];
 const CAMPUS_BUILDINGS = [
   'Alani',
   'Iliahi',
@@ -129,7 +112,7 @@ function readQueuedIntakes(): QueuedIntakeJob[] {
 
 export default function IntakeTab(props: Props) {
   const { configuration, loading, error } = useFormConfiguration('intake');
-  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading intake configuration…' : error || 'Sign in and load the published intake configuration before logging packages.'}</p>;
+  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading intake configuration…' : error || 'The published intake configuration is unavailable. Contact a manager.'}</p>;
   return <ConfiguredIntake key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
 }
 
@@ -163,7 +146,6 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
       : fallback.map((value) => ({ label: value, value }));
   };
   const companyOptions = options('carrier', CARRIERS);
-  const serviceOptions = options('carrier_type', CARRIERS_TYPES);
   const buildingOptions = options('building', CAMPUS_BUILDINGS);
 
   const [reports, setReports] = useState<SecurityReport[]>([]);
@@ -206,12 +188,12 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
   const [recipientEmail, setRecipientEmail] = useState('');
   const [building, setBuilding] = useState('Iliahi');
   const [roomNumber, setRoomNumber] = useState('');
-  const [staffId, setStaffId] = useState('');
+  const [staffIds, setStaffIds] = useState<string[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [staffLoading, setStaffLoading] = useState(true);
   const [staffError, setStaffError] = useState('');
   const [lastInternalNumber, setLastInternalNumber] = useState('');
-  const selectedStaff = staff.find((member) => member.id === staffId);
+  const validStaffSelection = staffIds.length > 0 && staffIds.every(id => staff.some(member => member.id === id));
 
   async function loadStaff() {
     setStaffLoading(true);
@@ -221,7 +203,8 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
         .select('id, name, position').eq('active', true).order('name');
       if (error) throw error;
       setStaff(data || []);
-      if (!data?.length) setStaffError('No active staff available. Sign in with an authorized account or contact a manager.');
+      setStaffIds(previous => previous.filter(id => (data || []).some(member => member.id === id)));
+      if (!data?.length) setStaffError('No active staff available. Contact a manager.');
     } catch (error) {
       setStaffError('Unable to load staff: ' + (error as { message?: string })?.message);
     } finally {
@@ -238,8 +221,6 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
 
   const [carrier, setCarrier] = useState('Amazon');
   const [customCarrier, setCustomCarrier] = useState('');
-  const [carrierType, setCarrierType] = useState('Ground');
-  const [customCarrierType, setCustomCarrierType] = useState('');
   const [notes, setNotes] = useState('');
 
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
@@ -487,12 +468,12 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     dynamic.reset();
     setMediaReset(n => n + 1);
     setSelectedReport(null);
+    setStaffIds([]);
     setTrackingNum('');
     setRecipient('');
     setRecipientEmail('');
     setRoomNumber('');
     setCustomCarrier('');
-    setCustomCarrierType('');
     setNotes('');
     syncPhotoPreviews([]);
     if (photoInputRef.current) photoInputRef.current.value = '';
@@ -504,11 +485,10 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     if (!navigator.onLine || !isOnline) { alert('Reconnect before saving intake. Your current entries remain on this screen.'); return; }
     const payload = dynamic.prepareSubmission();
     if (!payload) return;
-    if (!selectedStaff) { alert("Select a receiving staff member first."); return; }
+    if (!validStaffSelection) { alert("Select at least one active receiving staff member."); return; }
     if (!companyOptions.some((item) => item.value === carrier) ||
-        !serviceOptions.some((item) => item.value === carrierType) ||
         !buildingOptions.some((item) => item.value === building)) {
-      alert('Please select an available company, service type and building.');
+      alert('Please select an available company and building.');
       return;
     }
     if (selectedReport && (!navigator.onLine || !isOnline)) {
@@ -520,10 +500,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     setLastInternalNumber('');
     try {
 
-    const { data: auth, error: authError } = await supabase.auth.getUser();
-    if (authError || !auth.user) throw new Error('Sign in with an authorized mailroom account before saving.');
     const finalCarrier = carrier === 'Other' ? customCarrier.trim() || 'Other' : carrier;
-    const finalCarrierType = carrierType === 'Other' ? customCarrierType.trim() || 'Other' : carrierType;
     const nowIso = new Date().toISOString();
 
     const compressedPhotos: { blob: Blob }[] = [];
@@ -557,15 +534,14 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     const existingPhotos = selectedReport ? [selectedReport.photo_url, ...(selectedReport.photo_urls || [])].filter((url): url is string => Boolean(url)) : [];
     const allPhotos = [...new Set([...existingPhotos, ...uploadedPhotoUrls])];
     const primaryPhotoUrl = allPhotos[0] ?? null;
-    const { data: packageId, error } = await supabase.rpc('submit_package_intake', {
+    const { data: packageId, error } = await supabase.rpc('submit_package_intake_v2', {
       p_tracking_number: trackingNum,
       p_recipient_name: recipient,
       p_recipient_email: recipientEmail,
       p_carrier: finalCarrier,
-      p_carrier_type: finalCarrierType,
       p_building: building,
       p_room_number: roomNumber,
-      p_staff_id: selectedStaff.id,
+      p_staff_ids: staffIds,
       p_notes: notes,
       p_photo_urls: uploadedPhotoUrls,
       p_existing_package_id: selectedReport?.id ?? null,
@@ -599,7 +575,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             packages: [
               {
                 tracking_number: trackingNum,
-                carrier: `${finalCarrier} (${finalCarrierType})`,
+                carrier: finalCarrier,
                 building,
                 room_number: roomNumber,
                 notes,
@@ -625,6 +601,11 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
     } finally { submitLock.current = false; setLoading(false); }
   }
 
+  const requiredKeys = ['tracking_number', 'recipient_name', 'carrier', 'building', 'received_by'];
+  const visibleKeys = new Set(configuration.sections.filter(section => section.visible).flatMap(section => section.fields.filter(f => f.visible && f.is_system).map(f => f.field_key)));
+  if (requiredKeys.some(key => !visibleKeys.has(key))) {
+    return <p role="alert" className="p-4 text-red-700">Intake configuration is missing an essential field. Ask a manager to restore it before logging packages.</p>;
+  }
   return (
     <form onSubmit={handleIntake} className="space-y-5 bg-white p-7 rounded-xl shadow-lg border border-gray-200">
       <div className="flex flex-wrap justify-between items-center gap-3 border-b pb-3">
@@ -662,7 +643,7 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           {reports.filter(report => [report.internal_tracking_number, report.found_building, report.found_location].join(' ').toLowerCase().includes(reportSearch.toLowerCase())).map(report => (
             <button key={report.id} type="button" disabled={loading || mediaBusy || !isOnline || isScanning} onClick={() => {
               if (!window.confirm('Select this report? Current unsaved intake details will be cleared.')) return;
-              resetForm(); setSelectedReport(report); setCarrier(''); setCarrierType(''); setBuilding('');
+              resetForm(); setSelectedReport(report); setCarrier(''); setBuilding('');
             }} className={`block w-full text-left rounded-lg border p-3 ${selectedReport?.id === report.id ? 'border-blue-600 bg-blue-50' : 'bg-white'}`}>
               <strong>{report.internal_tracking_number || 'Security report'}</strong>
               <div>{report.found_building} — {report.found_location}</div>
@@ -676,9 +657,20 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           <p className="text-sm">Stored at: {selectedReport.stored_location || 'Not specified'}</p>
           <p className="text-sm whitespace-pre-wrap">{selectedReport.notes}</p>
           <div className="flex flex-wrap gap-2">{[...new Set([selectedReport.photo_url, ...(selectedReport.photo_urls || [])])].filter((url): url is string => Boolean(url)).map(url => <a key={url} href={url} target="_blank" rel="noreferrer" className="text-blue-700 underline">Evidence photo</a>)}</div>
-          <button type="button" disabled={loading || mediaBusy || isScanning} onClick={() => { resetForm(); setCarrier('Amazon'); setCarrierType('Ground'); setBuilding('Iliahi'); }} className="text-blue-700 underline">Cancel and return to regular intake</button>
+          <button type="button" disabled={loading || mediaBusy || isScanning} onClick={() => { resetForm(); setCarrier('Amazon'); setBuilding('Iliahi'); }} className="text-blue-700 underline">Cancel and return to regular intake</button>
         </div>}
       </section>
+      <div className="bg-gray-50 border rounded-lg p-3">
+        <p className="font-bold text-gray-900">Internal Tracking Number</p>
+        <p className="text-sm text-gray-600">{selectedReport ? `Existing number: ${selectedReport.internal_tracking_number || 'Not assigned'}` : 'Generated automatically when saved to Supabase.'}</p>
+        {lastInternalNumber && <p className="font-bold text-blue-700 mt-1">Last saved: {lastInternalNumber}</p>}
+      </div>
+      <ConfiguredLayout
+        configuration={{ ...configuration, sections: configuration.sections.map(section => ({ ...section, fields: section.fields.filter(f => !(f.is_system && f.field_key === 'carrier_type')) })) }}
+        disabled={loading}
+        renderSystemField={configuredField => {
+          switch (configuredField.field_key) {
+            case 'tracking_number': return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           {label('tracking_number', 'Tracking Number / Barcode')} *
@@ -762,14 +754,9 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           </div>
         )}
       </div>
-
-      <div className="bg-gray-50 border rounded-lg p-3">
-        <p className="font-bold text-gray-900">Internal Tracking Number</p>
-        <p className="text-sm text-gray-600">{selectedReport ? `Existing number: ${selectedReport.internal_tracking_number || 'Not assigned'}` : 'Generated automatically when saved to Supabase.'}</p>
-        {lastInternalNumber && <p className="font-bold text-blue-700 mt-1">Last saved: {lastInternalNumber}</p>}
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        <div>
+            );
+            case 'recipient_name': return (
+<div className="space-y-3">        <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('recipient_name', 'Addressee')}</label>
           <input
             type="text"
@@ -780,19 +767,17 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             placeholder={placeholder('recipient_name', 'e.g. John Doe')}
             inputMode={keyboard('recipient_name')}
           />
-        </div>
-
-        <EmailLookupInput
+        </div>        <EmailLookupInput
           directory={localDirectory}
           onSelect={(person) => {
             if (!recipient.trim()) setRecipient(person.name);
-            setRecipientEmail(person.email);
+            if (visibleKeys.has('recipient_email')) setRecipientEmail(person.email);
             if (person.building) setBuilding(person.building);
-            if (person.room_number && !roomNumber.trim()) setRoomNumber(person.room_number);
+            if (visibleKeys.has('room_number') && person.room_number && !roomNumber.trim()) setRoomNumber(person.room_number);
           }}
-        />
-      </div>
-
+        /></div>
+            );
+            case 'recipient_email': if (['text', 'textarea', 'email', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={recipientEmail} onChange={value => setRecipientEmail(typeof value === 'string' ? value : '')} disabled={loading} />; return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">{label('recipient_email', 'Addressee Email')}</label>
         <input
@@ -804,8 +789,8 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             inputMode={keyboard('recipient_email')}
         />
       </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            );
+            case 'carrier': return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('carrier', 'Company')} *</label>
           <select
@@ -831,35 +816,8 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             />
           )}
         </div>
-
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">{label('carrier_type', 'Service Type')} *</label>
-          <select
-            value={carrierType}
-            onChange={(e) => setCarrierType(e.target.value)}
-            className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold bg-white focus:border-blue-600 focus:outline-none"
-          >
-            {!serviceOptions.some((item) => item.value === carrierType) && (
-              <option value={carrierType} disabled>Choose an available option</option>
-            )}
-            {serviceOptions.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-          {carrierType === 'Other' && (
-            <input
-              type="text"
-              value={customCarrierType}
-              onChange={(e) => setCustomCarrierType(e.target.value)}
-              required
-              placeholder="Enter custom type..."
-              className="mt-2.5 w-full p-3 text-base border-2 border-blue-400 rounded-lg font-semibold bg-blue-50/50 focus:outline-none"
-            />
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            );
+            case 'building': return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('building', 'Building')} *</label>
           <select
@@ -875,7 +833,8 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             ))}
           </select>
         </div>
-
+            );
+            case 'room_number': if (['text', 'textarea', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={roomNumber} onChange={value => setRoomNumber(typeof value === 'string' ? value : '')} disabled={loading} />; return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('room_number', 'Room Number')}</label>
           <input
@@ -887,24 +846,29 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             inputMode={keyboard('room_number')}
           />
         </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        <div>
+            );
+            case 'received_by': return (
+<div className="space-y-3">        <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('received_by', 'Received By (Staff)')} *</label>
-          <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
-            <option value="">{staffLoading ? 'Loading staff...' : 'Select staff member'}</option>
-            {staff.map((member) => <option key={member.id} value={member.id}>{member.name} — {member.position}</option>)}
-          </select>
+          <p className="text-sm text-gray-600 mb-2">Select all staff members who received the package.</p>
+          <div role="group" aria-label="Receiving staff" className="space-y-2 border-2 border-gray-400 rounded-lg p-3 max-h-64 overflow-y-auto">
+            {staffLoading && <p>Loading staff...</p>}
+            {staff.map(member => (
+              <label key={member.id} className="flex items-center gap-3 p-2 rounded hover:bg-gray-100 cursor-pointer">
+                <input type="checkbox" checked={staffIds.includes(member.id)} disabled={staffLoading || loading}
+                  onChange={e => { const checked = e.target.checked; setStaffIds(previous => checked ? [...new Set([...previous, member.id])] : previous.filter(id => id !== member.id)); }}
+                  className="h-5 w-5" />
+                <span>{member.name} — {member.position}</span>
+              </label>
+            ))}
+          </div>
+          <p className="text-sm text-gray-600 mt-2">{staffIds.length} selected</p>
           {staffError && <p className="text-sm text-red-700 mt-2">{staffError}</p>}
           <button type="button" onClick={() => void loadStaff()} disabled={!isOnline || staffLoading || loading} className="text-sm text-blue-700 underline mt-2">Refresh staff roster</button>
         </div>
-        <div>
-          <label className="block text-base font-bold text-gray-900 mb-1.5">Staff Position (Auto-filled)</label>
-          <input readOnly value={selectedStaff?.position || ''} placeholder="Select staff first" className="w-full p-3 border-2 border-gray-300 rounded-lg bg-gray-100 font-semibold" />
         </div>
-      </div>
-
+            );
+            case 'notes': if (['text', 'textarea', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={notes} onChange={value => setNotes(typeof value === 'string' ? value : '')} disabled={loading} />; return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">{label('notes', 'Additional Comments / Notes')}</label>
         <textarea
@@ -916,7 +880,8 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
             inputMode={keyboard('notes')}
         />
       </div>
-
+            );
+            case 'intake_photos': return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           {label('intake_photos', 'Package Photos')} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
@@ -957,17 +922,27 @@ function ConfiguredIntake({ directory, onSaved, configuration }: Props & { confi
           </div>
         )}
       </div>
-
-      <div key={mediaReset} className="space-y-4">
-        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
-          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
-        ))}
-      </div>
+            );
+            default: return null;
+          }
+        }}
+        renderCustomField={configuredField => (
+          <div key={`${configuredField.field_key}:${mediaReset}`}>
+            {renderCustomField({
+              field: configuredField,
+              value: dynamic.values[configuredField.field_key],
+              error: dynamic.errors[configuredField.field_key],
+              onChange: value => dynamic.setValue(configuredField.field_key, value),
+              disabled: loading || !isOnline,
+            })}
+          </div>
+        )}
+      />
       {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
       </fieldset>
       <button
         type="submit"
-        disabled={loading || mediaBusy || staffLoading || !selectedStaff || !isOnline}
+        disabled={loading || mediaBusy || staffLoading || !validStaffSelection || !isOnline}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading

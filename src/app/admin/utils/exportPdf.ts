@@ -1,3 +1,4 @@
+import { customDisplay } from './customFieldRecords';
 
 import type { AdminPackageRow } from '../types';
 import { supabase } from '@/lib/supabase';
@@ -150,6 +151,8 @@ export async function exportToPdf(
           )
           .join('');
 
+        const customFields = await customDisplay(p, true);
+        const customHtml = customFields.length ? `<div class="section-title">Additional submitted information</div>${customFields.map(f => `<div style="margin:8px 0;break-inside:avoid"><div class="muted">${escapeHtml(f.form_key.replaceAll('_',' '))} · ${escapeHtml(f.section_name)}</div><strong>${escapeHtml(f.field_label)}</strong><div style="white-space:pre-wrap">${escapeHtml(f.text)}</div>${f.media.map(m => f.field_type === 'file' ? `<div>${escapeHtml(m.name)} (attachment)</div>` : `<img class="${f.field_type === 'signature' ? 'sig' : 'thumb'}" src="${escapeHtml(m.url)}" alt="${escapeHtml(f.field_label)}" />`).join('')}</div>`).join('')}` : '';
         const sigImg = sigUrl
           ? `<img src="${escapeHtml(sigUrl)}" alt="Signature" class="sig" />`
           : '<span class="muted">No signature</span>';
@@ -377,6 +380,7 @@ export async function exportToPdf(
 
             </div>
 
+            ${customHtml}
           </div>
         `;
       })

@@ -10,7 +10,7 @@ import { useFormConfiguration } from '@/hooks/useFormConfiguration';
 
 import { useDynamicForm } from '@/hooks/useDynamicForm';
 import type { FormConfiguration } from '@/types/formConfig';
-import DynamicSection from './forms/DynamicSection';
+import ConfiguredLayout from './forms/ConfiguredLayout';
 import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
 import DynamicRosterField from './forms/DynamicRosterField';
 import DynamicMediaField from './forms/DynamicMediaField';
@@ -84,7 +84,7 @@ function readQueuedDeliveries(): QueuedDeliveryJob[] {
 
 export default function DeliveryTab(props: Props) {
   const { configuration, loading, error } = useFormConfiguration('delivery');
-  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading delivery configuration…' : error || 'Sign in and load the published delivery configuration before releasing packages.'}</p>;
+  if (!configuration?.enabled) return <p role="alert" className="p-4 text-gray-700">{loading ? 'Loading delivery configuration…' : error || 'Ask a manager to publish the delivery configuration.'}</p>;
   return <ConfiguredDelivery key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
 }
 
@@ -103,6 +103,7 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
     return <DynamicField {...props} />;
   }
   const configFields = configuration?.sections.flatMap((section) => section.fields) ?? [];
+  const visibleKeys = new Set(configuration.sections.filter(section => section.visible).flatMap(section => section.fields.filter(f => f.visible && f.is_system).map(f => f.field_key)));
   const field = (key: string) => configFields.find((item) => item.field_key === key);
   const label = (key: string, fallback: string) => field(key)?.field_label || fallback;
   const placeholder = (key: string, fallback: string) => field(key)?.placeholder ?? fallback;
@@ -141,7 +142,7 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
         .select('id, name, position').eq('active', true).order('name');
       if (error) throw error;
       setStaff(data || []);
-      if (!data?.length) setStaffError('No active staff available. Sign in with an authorized account or contact a manager.');
+      if (!data?.length) setStaffError('No active staff available. Contact a manager.');
     } catch (error) {
       if (navigator.onLine) setStaff([]);
       setStaffError('Unable to load staff: ' + (error as { message?: string })?.message);
@@ -304,6 +305,17 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
     e.preventDefault();
     if (submitLock.current || busyFields.current.size) return;
     if (!navigator.onLine || !isOnline) { alert("Reconnect before saving delivery."); return; }
+    const requiredValues: Record<string, boolean> = {
+      recipient_email: !!deliveryEmail.trim(), picked_up_by: !!deliveryRecipient.trim(),
+      recipient_position: !!deliveryPosition.trim(), delivery_notes: !!deliveryNotes.trim(),
+      delivery_photos: deliveryPhotoFiles.length > 0,
+      signature: !!signaturePadRef.current && !signaturePadRef.current.isEmpty(),
+    };
+    for (const [key, present] of Object.entries(requiredValues)) {
+      if (visibleKeys.has(key) && field(key)?.required && !present) {
+        alert(`${label(key, key)} is required.`); return;
+      }
+    }
     const payload = dynamic.prepareSubmission();
     if (!payload) return;
     if (!selectedStaff) { alert('Select a delivering staff member first.'); return; }
@@ -315,8 +327,6 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
     submitLock.current = true;
     setLoading(true);
     try {
-    const { data: auth, error: authError } = await supabase.auth.getUser();
-    if (authError || !auth.user) throw new Error("Sign in before saving delivery.");
     const hasSignature = signaturePadRef.current && !signaturePadRef.current.isEmpty();
     const signatureDataUrl = hasSignature ? (signaturePadRef.current?.toDataURL() ?? null) : null;
     const deliveredIso = new Date().toISOString();
@@ -440,6 +450,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
     );
   });
 
+  if (['package_ids', 'delivered_by', 'signature'].some(key => !visibleKeys.has(key))) return <p role="alert">Delivery configuration is missing an essential field. Ask a manager to restore it.</p>;
+
   return (
     <form onSubmit={handleDeliveryCheckout} className="space-y-6 bg-white p-7 rounded-xl shadow-lg border border-gray-200">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
@@ -460,16 +472,20 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
       </div>
 
       <fieldset disabled={loading} className="min-w-0 space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+      {visibleKeys.has('recipient_email') && (
         <EmailLookupInput
           directory={localDirectory}
           onSelect={(person) => {
-            if (!deliveryRecipient.trim()) setDeliveryRecipient(person.name);
+            if (visibleKeys.has('picked_up_by') && !deliveryRecipient.trim()) setDeliveryRecipient(person.name);
             setDeliveryEmail(person.email);
-            if (person.position && !deliveryPosition) setDeliveryPosition(person.position);
+            if (visibleKeys.has('recipient_position') && person.position && !deliveryPosition) setDeliveryPosition(person.position);
           }}
         />
-
+      )}
+      <ConfiguredLayout configuration={configuration} disabled={loading || !isOnline}
+        renderSystemField={configuredField => {
+          switch (configuredField.field_key) {
+            case 'delivered_by': return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">{label('delivered_by', 'Released By (Staff)')} *</label>
           <select required value={staffId} onChange={(e) => setStaffId(e.target.value)} disabled={staffLoading || loading} className="w-full p-3 border-2 border-gray-400 rounded-lg font-semibold bg-white">
@@ -481,8 +497,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
           <label className="block text-base font-bold text-gray-900 mt-3 mb-1.5">Staff Position (Auto-filled)</label>
           <input readOnly value={selectedStaff?.position || ''} placeholder="Select staff first" className="w-full p-3 border-2 border-gray-300 rounded-lg bg-gray-100 font-semibold" />
         </div>
-      </div>
-
+            );
+            case 'recipient_email': if (['text', 'textarea', 'email', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={deliveryEmail} onChange={value => setDeliveryEmail(typeof value === 'string' ? value : '')} disabled={loading || !isOnline} />; return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           {label('recipient_email', 'Addressee Email')} (for automated receipt)
@@ -496,7 +512,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
             inputMode={keyboard('recipient_email')}
         />
       </div>
-
+            );
+            case 'package_ids': return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-2">
           {label('package_ids', 'Select Pending Packages')} ({selectedPackageIds.length} selected):
@@ -524,8 +541,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
                   onChange={(e) => {
                     if (e.target.checked) {
                       setSelectedPackageIds([...selectedPackageIds, pkg.id]);
-                      if (!deliveryRecipient) setDeliveryRecipient(pkg.recipient_name);
-                      if (!deliveryEmail && pkg.recipient_email) setDeliveryEmail(pkg.recipient_email);
+                      if (visibleKeys.has('picked_up_by') && !deliveryRecipient) setDeliveryRecipient(pkg.recipient_name);
+                      if (visibleKeys.has('recipient_email') && !deliveryEmail && pkg.recipient_email) setDeliveryEmail(pkg.recipient_email);
                     } else {
                       setSelectedPackageIds(selectedPackageIds.filter((id) => id !== pkg.id));
                     }
@@ -558,7 +575,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
           )}
         </div>
       </div>
-
+            );
+            case 'delivery_photos': return (
       <div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
           {label('delivery_photos', 'Delivery / Damage Photos')} (Up to {MAX_DELIVERY_PHOTOS} — {deliveryPhotoFiles.length} added)
@@ -596,9 +614,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
           </div>
         )}
       </div>
-
-      <div className="space-y-4 border-t-2 border-gray-300 pt-5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            );
+            case 'picked_up_by': if (['text', 'textarea', 'email', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={deliveryRecipient} onChange={value => setDeliveryRecipient(typeof value === 'string' ? value : '')} disabled={loading || !isOnline} />; return (
           <div>
             <label className="block text-base font-bold text-gray-900 mb-1.5">
               {label('picked_up_by', 'Picked Up By')}
@@ -612,7 +629,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
             inputMode={keyboard('picked_up_by')}
             />
           </div>
-
+            );
+            case 'recipient_position': return (
           <div>
             <label className="block text-base font-bold text-gray-900 mb-1.5">
               {label('recipient_position', 'Pickup Person’s Position')}
@@ -631,8 +649,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
               ))}
             </select>
           </div>
-        </div>
-
+            );
+            case 'delivery_notes': if (['text', 'textarea', 'email', 'dropdown'].includes(configuredField.field_type)) return <DynamicField field={configuredField} value={deliveryNotes} onChange={value => setDeliveryNotes(typeof value === 'string' ? value : '')} disabled={loading || !isOnline} />; return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">
             {label('delivery_notes', 'Additional Comments')}
@@ -646,7 +664,8 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
             inputMode={keyboard('delivery_notes')}
           />
         </div>
-
+            );
+            case 'signature': return (
         <div>
           <label className="block text-base font-bold text-gray-900 mb-1.5">
             {label('signature', 'Recipient Signature')} (One signature for all selected packages)
@@ -677,13 +696,16 @@ function ConfiguredDelivery({ packages, directory, onSaved, configuration }: Pro
             </button>
           </div>
         </div>
-      </div>
-
-      <div key={mediaReset} className="space-y-4">
-        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
-          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
-        ))}
-      </div>
+            );
+            default: return null;
+          }
+        }}
+        renderCustomField={configuredField => (
+          <div key={`${configuredField.field_key}:${mediaReset}`}>
+            {renderCustomField({field: configuredField, value: dynamic.values[configuredField.field_key], error: dynamic.errors[configuredField.field_key], onChange: value => dynamic.setValue(configuredField.field_key, value), disabled: loading || !isOnline})}
+          </div>
+        )}
+      />
       {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
       </fieldset>
       <button

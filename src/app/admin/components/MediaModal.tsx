@@ -1,4 +1,3 @@
-
 'use client';
 
 import type { MediaModalState } from '../types';
@@ -120,6 +119,17 @@ export default function MediaModal({
           )}
         </div>
 
+        <div className="border-t pt-4 space-y-3">
+          <h3 className="text-sm font-extrabold">Additional submitted information</h3>
+          {mediaModal.customError && <p role="alert" className="text-red-700">{mediaModal.customError}</p>}
+          {!mediaModal.customError && !mediaModal.customFields?.length && <p className="text-xs text-gray-500">No custom information recorded.</p>}
+          {mediaModal.customFields?.map(field => <div key={field.id} className="rounded-lg border p-3 space-y-2">
+            <p className="text-xs text-gray-500">{field.form_key.replaceAll('_',' ')} · {field.section_name}</p>
+            <p className="font-bold text-sm">{field.field_label}</p>
+            {field.text && <p className="whitespace-pre-wrap break-words">{field.text}</p>}
+            {field.media.map((item,i) => field.field_type === 'file' ? <a key={i} href={item.url} target="_blank" rel="noopener noreferrer" className="block text-blue-700 underline">{item.name}</a> : <img key={i} src={item.url} alt={field.field_label} className="max-h-48 max-w-full object-contain border rounded" />)}
+          </div>)}
+        </div>
       </div>
 
     </div>

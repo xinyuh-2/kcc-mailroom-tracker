@@ -10,6 +10,7 @@ import {
 
 import type { FormEvent } from 'react';
 
+import { customDisplay } from '../utils/customFieldRecords';
 import { supabase } from '@/lib/supabase';
 import {
   hawaiiDate,
@@ -454,7 +455,11 @@ export function useAdminPackages(unlocked: boolean) {
     } else {
       resolvedSig = (await resolveSignatureSource(rawSig)) || null;
     }
+    let customFields;
+    let customError: string | undefined;
+    try { customFields = await customDisplay(pkg); } catch (error) { customError = error instanceof Error ? error.message : String(error); }
     setMediaModal({
+      customFields, customError,
       title: `Package #${pkg.internal_tracking_number || pkg.tracking_number}`,
       subtitle: `${pkg.recipient_name || 'Unknown'} • ${pkg.building || ''} ${pkg.room_number || ''}`,
       arrivalImageUrls:
@@ -698,4 +703,3 @@ export function useAdminPackages(unlocked: boolean) {
   };
 
 }
-

@@ -31,7 +31,7 @@ import DataRetentionTab from './components/DataRetentionTab';
 import FormConfigurationTab from './components/FormConfigurationTab';
 import ExternalPickupTab from '@/components/ExternalPickupTab';
 import ExternalPickupRecords from './components/ExternalPickupRecords';
-
+import ManagerAccountsTab from './components/ManagerAccountsTab';
 export default function AdminDashboardPage() {
 
 const [unlocked, setUnlocked] = useState(false);
@@ -223,8 +223,11 @@ async function handleSignOut() {
           filteredPackages={admin.filteredPackages}
         />
 
-        {activeView === 'data-retention' && <DataRetentionTab />}
+{activeView === 'data-retention' && <DataRetentionTab />}
 
+{activeView === 'manager-accounts' && (
+  <ManagerAccountsTab />
+)}
         {/* Package Intake Tab */}
         {activeView === 'intake' && (
           <IntakeTab

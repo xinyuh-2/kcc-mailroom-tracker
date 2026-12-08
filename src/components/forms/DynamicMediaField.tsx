@@ -34,13 +34,13 @@ export default function DynamicMediaField({ field, value, onChange, error, disab
     onBusyChange?.(true);
     const uploaded: string[] = [];
     try {
-      const { data, error: authError } = await supabase.auth.getUser();
-      if (authError || !data.user) throw new Error('Sign in before uploading attachments.');
+      const { data } = await supabase.auth.getSession();
+      const ownerFolder = data.session?.user.id ?? 'anonymous';
       const submissionId = getSubmissionId();
       if (!/^[a-zA-Z0-9_-]+$/.test(field.field_key)) throw new Error('Invalid field key.');
       for (const file of files) {
         const extension = file.type === 'image/png' ? 'png' : file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'pdf';
-        const path = `${data.user.id}/${submissionId}/${field.field_key}/${crypto.randomUUID()}.${extension}`;
+        const path = `${ownerFolder}/${submissionId}/${field.field_key}/${crypto.randomUUID()}.${extension}`;
         const { error: uploadError } = await supabase.storage.from('custom-form-media').upload(path, file, { contentType: file.type, upsert: false });
         if (uploadError) throw uploadError;
         uploaded.push(path);
