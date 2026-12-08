@@ -1,3 +1,4 @@
+import type { CustomDisplay } from './utils/customFieldRecords';
 import type { PackageItem } from '@/types/mailroom';
 
 export type AdminView =
@@ -10,7 +11,8 @@ export type AdminView =
   | 'staff'
   | 'form-config'
   | 'external-pickup'
-  | 'data-retention';
+  | 'data-retention'
+  | 'manager-accounts';
 
 export type PackageStatus =
   | 'Pending'
@@ -62,4 +64,6 @@ export type MediaModalState = {
   arrivalImageUrls: string[];
   deliveryImageUrls: string[];
   signatureUrl: string | null;
+  customFields?: CustomDisplay[];
+  customError?: string;
 };

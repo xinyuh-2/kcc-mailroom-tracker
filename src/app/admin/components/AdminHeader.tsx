@@ -193,6 +193,19 @@ export default function AdminHeader({
           Data Retention
         </button>
 
+        {/* Manager Accounts */}
+<button
+  type="button"
+  onClick={() => setActiveView('manager-accounts')}
+  className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
+    activeView === 'manager-accounts'
+      ? 'bg-slate-700 text-white'
+      : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+  }`}
+>
+  Manager Accounts
+</button>
+
         {/* CSV Export */}
         <button
           type="button"

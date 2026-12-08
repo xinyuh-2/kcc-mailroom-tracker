@@ -4,35 +4,13 @@ import { supabase } from '@/lib/supabase';
 import { DirectoryEntry } from '@/types/mailroom';
 import { compressImage } from '@/lib/media';
 import { useDynamicForm } from '@/hooks/useDynamicForm';
-import type { FormConfiguration } from '@/types/formConfig';
-import DynamicSection from './forms/DynamicSection';
+import type { FormConfiguration, FormField } from '@/types/formConfig';
+import ConfiguredLayout from './forms/ConfiguredLayout';
 import DynamicField, { type DynamicFieldProps } from './forms/DynamicField';
 import DynamicRosterField from './forms/DynamicRosterField';
 import DynamicMediaField from './forms/DynamicMediaField';
 import { useFormConfiguration } from '@/hooks/useFormConfiguration';
 
-const CAMPUS_BUILDINGS = [
-  'Alani',
-  'Iliahi',
-  'Ilima',
-  'Kalia',
-  'Kokio',
-  'Koa',
-  'Kopiko',
-  'Lama Library',
-  'Maile',
-  'Mamane',
-  'Manono',
-  'Mokihana',
-  'Naio',
-  'Ohelo',
-  'Ohia',
-  'Olapa',
-  'Olopua',
-  'Olona',
-  'Kauila',
-  'Other',
-];
 const MAX_INTAKE_PHOTOS = 4;
 const PENDING_SECURITY_INTAKES_KEY = 'mailroom_pending_security_intakes_v1';
 interface SecurityGuard { id: string; name: string; }
@@ -60,7 +38,7 @@ async function notifyMailroom(payload: Record<string, unknown>) {
 
 export default function SecurityGuardTab(props: Props) {
   const { configuration, loading, error } = useFormConfiguration('security_guard');
-  if (!configuration?.enabled) return <p role="alert">{loading ? 'Loading configuration…' : error || 'Sign in to load the published security report form.'}</p>;
+  if (!configuration?.enabled) return <p role="alert">{loading ? 'Loading configuration…' : error || 'Ask a manager to publish the security report form.'}</p>;
   return <ConfiguredGuard key={`${configuration.form_key}:${configuration.version}`} {...props} configuration={configuration} />;
 }
 function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: FormConfiguration }) {
@@ -77,22 +55,12 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
     }} />;
     return <DynamicField {...props} />;
   }
-  const configFields = configuration?.sections.flatMap((section) => section.fields) ?? [];
-  const field = (key: string) => configFields.find((item) => item.field_key === key);
-  const label = (key: string, fallback: string) => field(key)?.field_label || fallback;
-  const placeholder = (key: string, fallback: string) => field(key)?.placeholder ?? fallback;
-  const keyboard = (key: string) => {
-    const mode = field(key)?.keyboard_type;
-    return mode === 'default' ? undefined : mode;
-  };
-  const options = (key: string, fallback: string[]) => {
-    const configured = field(key);
-    const items = configured
-      ? configured.options.filter((item) => item.active).sort((a, b) => a.display_order - b.display_order)
-      : fallback.map((value) => ({ label: value, value }));
-    return items;
-  };
-  const foundBuildingOptions = options('found_building', CAMPUS_BUILDINGS);
+  const visibleFields = configuration.sections.filter(s => s.visible).flatMap(s => s.fields.filter(f => f.visible));
+  const field = (key: string) => visibleFields.find(f => f.field_key === key && f.is_system);
+  const requiredKeys = ['received_by', 'found_building', 'found_location'];
+  const configError = requiredKeys.some(key => !field(key)) ? 'Required security report fields are missing. Ask a manager to restore them.' : '';
+  const foundBuildingOptions = (field('found_building')?.options ?? []).filter(o => o.active);
+  const buildingIsChoice = ['dropdown', 'radio'].includes(field('found_building')?.field_type ?? '');
 
   const [loading, setLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(
@@ -185,11 +153,12 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
 
   async function handleSecurityIntake(e: React.FormEvent) {
     e.preventDefault();
-    if (!foundBuildingOptions.some(item => item.value === foundBuilding)) {
+    if (configError) { alert(configError); return; }
+    if (buildingIsChoice && !foundBuildingOptions.some(item => item.value === foundBuilding)) {
       alert('Please select available building options.');
       return;
     }
-    const finalFoundBuilding = foundBuilding === 'Other' ? otherBuilding.trim() : foundBuilding;
+    const finalFoundBuilding = buildingIsChoice && foundBuilding === 'Other' ? otherBuilding.trim() : foundBuilding;
     if (!finalFoundBuilding || !foundLocation.trim()) {
       alert('Please enter the building and exact location found.');
       return;
@@ -203,11 +172,9 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
     submitLock.current = true;
     setLoading(true);
     try {
-    const { data: auth, error: authError } = await supabase.auth.getUser();
-    if (authError || !auth.user) throw new Error('Sign in before submitting.');
-    const finalNotes = formatUnattendedNotes(notes);
+    const finalNotes = formatUnattendedNotes(field('notes') ? notes : '');
     const nowIso = new Date().toISOString();
-    const compressedPhotos = await Promise.all(photoFiles.map(async file => ({ blob: await compressImage(file) })));
+    const compressedPhotos = await Promise.all((field('intake_photos') ? photoFiles : []).map(async file => ({ blob: await compressImage(file) })));
     const uploadedPhotoUrls: string[] = [];
     for (let i = 0; i < compressedPhotos.length; i++) {
       const { blob } = compressedPhotos[i];
@@ -236,7 +203,7 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
       p_guard_id: guard.id,
       p_found_building: finalFoundBuilding,
       p_found_location: foundLocation.trim(),
-      p_stored_location: storedLocation.trim(),
+      p_stored_location: (field('stored_location') ? storedLocation.trim() : ''),
       p_notes: finalNotes,
       p_photo_urls: uploadedPhotoUrls,
       ...payload,
@@ -260,7 +227,7 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
           room_number: '',
           found_building: finalFoundBuilding,
           found_location: foundLocation.trim(),
-          stored_location: storedLocation.trim(),
+          stored_location: (field('stored_location') ? storedLocation.trim() : ''),
           received_by: guard.name,
           review_status: 'Awaiting Review',
           notes: finalNotes,
@@ -311,11 +278,17 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
         </div>
       </div>
 
-      <fieldset disabled={loading} className="space-y-5">
-      {/* Security Guard Name Dropdown */}
-      <div>
+      <p className="rounded-lg bg-blue-50 p-3 text-sm">Mailroom staff will complete package intake. Internal tracking is assigned automatically when saved.</p>
+      {configError && <p role="alert" className="text-red-700">{configError}</p>}
+      <div key={mediaReset}>
+        <ConfiguredLayout configuration={configuration} disabled={loading || !isOnline}
+          renderCustomField={f => renderCustomField({ field: f, value: dynamic.values[f.field_key], onChange: v => dynamic.setValue(f.field_key, v), error: dynamic.errors[f.field_key], disabled: loading || !isOnline })}
+          renderSystemField={f => {
+            const textField = (value: string, setter: (v: string) => void, required = false) => <DynamicField field={{ ...f, required: required || f.required, field_type: ['text','textarea','dropdown','radio','barcode','qr_code'].includes(f.field_type) ? f.field_type : 'text' }} value={value} onChange={v => setter(typeof v === 'string' ? v : '')} disabled={loading || !isOnline} />;
+            switch (f.field_key) {
+              case 'received_by': return (<div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          {label('received_by', 'Security Guard Name')} *
+          {f.field_label} *
         </label>
         <select
           value={selectedGuard}
@@ -332,39 +305,14 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
         </select>
 
         {guardError && <p role="alert" className="text-red-700 text-sm">{guardError}</p>}
-      </div>
-
-      <section className="space-y-3 rounded-xl border p-4">
-        <h3 className="text-lg font-bold">1. Where did you find it?</h3>
-        <label className="block font-bold">{label('found_building', 'Building Found')} *</label>
-        <select required value={foundBuilding} onChange={e => setFoundBuilding(e.target.value)} className="w-full rounded-lg border p-3">
-          <option value="">Select building</option>
-          {foundBuilding && !foundBuildingOptions.some(item => item.value === foundBuilding) && <option value={foundBuilding} disabled>Choose an available building</option>}
-          {foundBuildingOptions.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-        </select>
-        {foundBuilding === 'Other' && <input required value={otherBuilding} onChange={e => setOtherBuilding(e.target.value)} placeholder="Specify building or outdoor area" className="w-full rounded-lg border p-3" />}
-        <label className="block font-bold">{label('found_location', 'Exact Location Found')} *</label>
-        <input required value={foundLocation} onChange={e => setFoundLocation(e.target.value)} placeholder={placeholder('found_location', 'e.g. Outside Room 205')} inputMode={keyboard('found_location')} className="w-full rounded-lg border p-3" />
-        <label className="block font-bold">{label('stored_location', 'Where is the package now?')} (Optional)</label>
-        <input value={storedLocation} onChange={e => setStoredLocation(e.target.value)} placeholder={placeholder('stored_location', 'e.g. Security office')} inputMode={keyboard('stored_location')} className="w-full rounded-lg border p-3" />
-      </section>
-      <p className="rounded-lg bg-blue-50 p-3 text-sm">Mailroom staff will complete package intake. Internal tracking is assigned automatically when saved.</p>
-      <div>
+      </div>);
+              case 'found_building': return <div className="space-y-2">{textField(foundBuilding, setFoundBuilding, true)}{buildingIsChoice && foundBuilding === 'Other' && <input required value={otherBuilding} onChange={e => setOtherBuilding(e.target.value)} placeholder="Specify building or outdoor area" className="w-full rounded-lg border p-3" />}</div>;
+              case 'found_location': return textField(foundLocation, setFoundLocation, true);
+              case 'stored_location': return textField(storedLocation, setStoredLocation);
+              case 'notes': return textField(notes, setNotes);
+              case 'intake_photos': return (<div>
         <label className="block text-base font-bold text-gray-900 mb-1.5">
-          {label('notes', 'Additional Notes')} (Optional)
-        </label>
-        <textarea
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          rows={2}
-          className="w-full p-3 text-base border-2 border-gray-400 rounded-lg font-semibold focus:border-blue-600 focus:outline-none"
-          placeholder={placeholder('notes', 'Any additional information?')} inputMode={keyboard('notes')}
-        />
-      </div>
-
-      <div>
-        <label className="block text-base font-bold text-gray-900 mb-1.5">
-          {label('intake_photos', 'Evidence Photos')} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
+          {f.field_label} (Optional, up to {MAX_INTAKE_PHOTOS} — {photoFiles.length} added)
         </label>
         <input
           type="file"
@@ -401,18 +349,15 @@ function ConfiguredGuard({ onSaved, configuration }: Props & { configuration: Fo
             ))}
           </div>
         )}
-      </div>
-
-      <div key={mediaReset} className="space-y-4">
-        {configuration.sections.filter(section => section.visible).sort((a,b) => a.display_order-b.display_order).map(section => (
-          <DynamicSection key={section.section_key} section={section} values={dynamic.values} errors={dynamic.errors} onChange={dynamic.setValue} disabled={loading || !isOnline} renderField={renderCustomField} />
-        ))}
+      </div>);
+              default: return null;
+            }
+          }} />
       </div>
       {dynamic.errors._form && <p role="alert" className="text-red-700">{dynamic.errors._form}</p>}
-      </fieldset>
       <button
         type="submit"
-        disabled={loading || mediaBusy || !isOnline || !selectedGuard}
+        disabled={loading || mediaBusy || !isOnline || !selectedGuard || Boolean(configError)}
         className="w-full bg-blue-700 hover:bg-blue-800 text-white p-3.5 rounded-xl font-bold text-lg shadow-md transition-all"
       >
         {loading
