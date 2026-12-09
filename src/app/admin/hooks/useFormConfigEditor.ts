@@ -416,7 +416,7 @@ async function deleteField(
     (item) => item.id === fieldId
   );
 
-  if (!field || field.is_system) {
+  if (!field) {
     return false;
   }
 
@@ -426,34 +426,33 @@ async function deleteField(
       .delete()
       .eq('id', fieldId)
       .eq('form_id', selectedForm.id)
-      .eq('is_system', false)
       .select('id')
       .single();
 
     if (error) throw error;
-  }, 'Custom field deleted successfully.');
+  }, 'Field deleted successfully.');
 }
 
 async function deleteSection(
   sectionId: string
 ): Promise<boolean> {
-  if (!selectedForm) return false;
+  if (!selectedForm || saving) return false;
 
   const section = sections.find(
     (item) => item.id === sectionId
   );
 
-  if (!section || section.is_system) {
-    return false;
-  }
+  if (!section) return false;
 
-  const containsFields = fields.some(
+  const fieldCount = fields.filter(
     (field) => field.section_id === sectionId
+  ).length;
+
+  const confirmed = window.confirm(
+    `Delete "${section.section_name}" and all its ${fieldCount} fields?`
   );
 
-  if (containsFields) {
-    return false;
-  }
+  if (!confirmed) return false;
 
   return runMutation(async () => {
     const { error } = await supabase
@@ -461,14 +460,12 @@ async function deleteSection(
       .delete()
       .eq('id', sectionId)
       .eq('form_id', selectedForm.id)
-      .eq('is_system', false)
       .select('id')
       .single();
 
     if (error) throw error;
-  }, 'Custom section deleted successfully.');
+  }, 'Section and its fields deleted successfully.');
 }
-
   async function updateField(
     fieldId: string,
     changes: Partial<
