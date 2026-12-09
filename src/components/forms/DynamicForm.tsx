@@ -16,6 +16,7 @@ import DynamicRosterField from './DynamicRosterField';
 import DynamicMediaField from './DynamicMediaField';
 import DynamicBarcodeField from './DynamicBarcodeField';
 import DynamicDirectoryField from './DynamicDirectoryField';
+import DynamicUnattendedSelector, { type UnattendedReport } from './DynamicUnattendedSelector';
 
 import DynamicPackageSelector, {
   type SelectablePackage,
@@ -30,6 +31,7 @@ export interface DynamicSubmission {
   p_submission_id: string;
   p_custom_values: Record<string, unknown>;
   p_system_values?: Record<string, unknown>;
+  existingPackageId?: string | null;
 }
 
 export interface DynamicFormProps {
@@ -93,6 +95,8 @@ function ConfiguredForm({
   const [message, setMessage] = useState('');
   const [success, setSuccess] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+  const [selectedReport, setSelectedReport] = useState<UnattendedReport | null>(null);
+  const showUnattended = includeSystemFields && configuration.form_key === 'intake' && previewOnly;
 
   const [signatureResetKey, setSignatureResetKey] =
     useState(0);
@@ -258,6 +262,15 @@ function ConfiguredForm({
   // Dynamic field renderer
   // --------------------------------------------------
 
+  function handleReportSelect(report: UnattendedReport | null) {
+    if (blocked || submitLock.current || busyFields.current.size) return;
+    form.reset();
+    setResetKey(n => n + 1);
+    setSelectedReport(report);
+    setSuccess(false);
+    setMessage('');
+  }
+
   function handleRecipientEdited() {
     for (const key of [
       'recipient_email',
@@ -407,7 +420,8 @@ function ConfiguredForm({
     setSaving(true);
 
     try {
-      await onSubmit(payload);
+      await onSubmit({ ...payload, ...(configuration.form_key === 'intake' && selectedReport ? { existingPackageId: selectedReport.id } : {}) });
+      setSelectedReport(null);
 
       // Reset only after successful submission.
       form.reset();
@@ -462,6 +476,11 @@ function ConfiguredForm({
       className="space-y-4"
       aria-busy={saving || uploading}
     >
+      {showUnattended && <DynamicUnattendedSelector selected={selectedReport} onSelect={handleReportSelect} disabled={blocked} />}
+      {showUnattended && <div className="rounded-lg border bg-slate-50 p-3 text-sm">
+        <strong>Internal Tracking Number</strong>
+        <p>{selectedReport ? selectedReport.internal_tracking_number || 'Not assigned' : 'Generated automatically when saved.'}</p>
+      </div>}
       {/* Configurable form sections */}
 
       <div

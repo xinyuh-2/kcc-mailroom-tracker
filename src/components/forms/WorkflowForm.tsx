@@ -45,7 +45,7 @@ export default function WorkflowForm({
     const result = await executeWorkflow(
       formKey,
       submission,
-      options
+      { ...options, ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) }
     );
 
     setWarnings(result.warnings ?? []);
