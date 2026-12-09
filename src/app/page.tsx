@@ -116,10 +116,7 @@ const isDevelopment =
 
   const { forms, loading, error, refresh } = usePublishedForms();
   const order = ['intake', 'security_guard', 'delivery', 'external_pickup'];
-  const navigationForms = [...forms].sort((a, b) => {
-    const rank = (key: string) => order.includes(key) ? order.indexOf(key) : order.length;
-    return rank(a.form_key) - rank(b.form_key);
-  });
+  const navigationForms = forms;
   const available = forms.some((form) => form.form_key === activeView);
   const view = activeView === 'log' || available
     ? activeView
@@ -175,9 +172,18 @@ const isDevelopment =
           </div>
         )}
         {view === 'log' && (!loading || forms.length > 0 || activeView === 'log') && <PackageLogTable packages={packages} />}
-        {view !== 'log' && !order.includes(view) && (
-          <p className="rounded-lg bg-amber-50 p-4">This form is published, but its submission workflow is not supported yet.</p>
-        )}
+        {view !== 'log' &&
+  !order.includes(view) &&
+  forms.some(form => form.form_key === view) && (
+    <div className="rounded-xl border bg-white p-4 sm:p-6">
+      <WorkflowForm
+        key={view}
+        formKey={view}
+        directory={directory}
+        onSaved={refreshAll}
+      />
+    </div>
+)}
       </main>
       <FormNavigation forms={navigationForms} activeView={view}
         onChange={setActiveView} packageCount={packages.length} mobile />

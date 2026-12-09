@@ -75,7 +75,7 @@ export function useFormConfigEditor() {
         await supabase
           .from('form_configurations')
           .select('*')
-          .order('form_name');
+          .order('display_order').order('form_key');
 
       if (formError) throw formError;
 
@@ -205,13 +205,39 @@ export function useFormConfigEditor() {
     }
   }
 
+  async function createForm(name: string) {
+    const label = name.trim();
+    if (!label || saving) return false;
+    const key = 'custom_' + crypto.randomUUID().replace(/-/g, '');
+    const ok = await runMutation(async () => {
+      const { error } = await supabase.from('form_configurations').insert({
+        form_key: key, form_name: label, enabled: false,
+        display_order: Math.max(0, ...forms.map(f => f.display_order ?? 0)) + 10,
+      });
+      if (error) throw error;
+    }, 'Form created as a disabled draft. Add a section and fields before publishing.');
+    if (ok) setSelectedFormKey(key);
+    return ok;
+  }
+
+  async function deleteForm() {
+    if (!selectedForm || saving) return false;
+    const id = selectedForm.id;
+    const ok = await runMutation(async () => {
+      const { error } = await supabase.rpc('delete_custom_form', { p_form_id: id });
+      if (error) throw error;
+    }, 'Form removed from employee navigation.');
+    if (ok) setSelectedFormKey('intake');
+    return ok;
+  }
+
   // Update general form information.
 
   async function updateForm(
     changes: Partial<
       Pick<
         FormConfigurationRow,
-        'form_name' | 'description' | 'enabled'
+        'form_name' | 'description' | 'enabled' | 'display_order'
       >
     >
   ) {
@@ -660,6 +686,8 @@ async function restoreConfiguration(
     refresh: loadConfiguration,
     clearMessages,
 
+    createForm,
+    deleteForm,
     updateForm,
     addSection,
     addField,

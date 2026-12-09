@@ -39,7 +39,7 @@ export const WORKFLOW_REGISTRY: Record<
     type: 'custom',
     label: 'Custom Submission',
     description: 'Save a general-purpose form submission.',
-    ready: false,
+    ready: true,
   },
 };
 

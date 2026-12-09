@@ -104,6 +104,7 @@ export interface FormConfiguration {
 
 export interface FormConfigurationRow {
   id: string;
+  display_order: number;
   form_key: FormKey;
   form_name: string;
   description: string | null;

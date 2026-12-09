@@ -15,7 +15,7 @@ interface FormPreviewProps {
   options: FormDropdownOptionRow[];
 }
 
-type PreviewValue = string | boolean;
+type PreviewValue = string | boolean | string[];
 
 export default function FormPreview({
   formName,
@@ -32,7 +32,7 @@ export default function FormPreview({
   >('desktop');
 
   const inputClass =
-    'w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900';
+    'w-full min-w-0 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100';
 
   const visibleSections = sections
     .filter((section) => section.visible)
@@ -164,6 +164,7 @@ export default function FormPreview({
 
       // CHECKBOX
 
+      case 'boolean':
       case 'checkbox':
         return (
           <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
@@ -184,7 +185,7 @@ export default function FormPreview({
               }
             />
 
-            {field.field_label}
+            {field.field_label}{field.required && <span className="text-red-600">*</span>}
 
           </label>
         );
@@ -229,6 +230,7 @@ export default function FormPreview({
 
       // BARCODE
 
+      case 'qr_code':
       case 'barcode':
         return (
           <div className="flex gap-2">
@@ -261,6 +263,7 @@ export default function FormPreview({
 
       // STAFF SELECTOR
 
+      case 'security_guard_selector':
       case 'staff_selector':
         return (
           <select
@@ -268,7 +271,7 @@ export default function FormPreview({
             className={inputClass}
             disabled
           >
-            <option>Select staff member</option>
+            <option>{field.field_type === 'security_guard_selector' ? 'Select security guard' : 'Select staff member'}</option>
           </select>
         );
 
@@ -298,6 +301,20 @@ export default function FormPreview({
           </div>
         );
 
+      case 'instructions':
+        return <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-600">{field.help_text || field.field_label}</p>;
+      case 'divider':
+        return <hr className="my-2 border-slate-200" />;
+      case 'file':
+        return <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-600">Choose attachment <span className="block text-xs text-slate-400">Upload disabled in preview</span></div>;
+      case 'timestamp':
+        return <div className="rounded-xl bg-slate-100 p-3 text-sm text-slate-500">Automatically recorded on submission</div>;
+      case 'radio':
+      case 'multi_select': {
+        const current = values[field.field_key] ?? field.default_value;
+        const selected = Array.isArray(current) ? current : [];
+        return <div className="space-y-2">{getOptions(field.id).map(option => <label key={option.id} className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 text-sm"><input type={field.field_type === 'radio' ? 'radio' : 'checkbox'} name={field.id} checked={field.field_type === 'radio' ? value === option.option_value : selected.includes(option.option_value)} onChange={e => setValue(field.field_key, field.field_type === 'radio' ? option.option_value : e.target.checked ? [...selected, option.option_value] : selected.filter(v => v !== option.option_value))}/>{option.option_label}</label>)}{getOptions(field.id).length === 0 && <p className="text-sm text-slate-500">No options configured</p>}</div>;
+      }
       // STANDARD INPUTS
 
       default:
@@ -307,7 +324,9 @@ export default function FormPreview({
             type={
               field.field_type === 'phone'
                 ? 'tel'
-                : ['number', 'email', 'date'].includes(
+                : field.field_type === 'decimal' ? 'number'
+                : field.field_type === 'datetime' ? 'datetime-local'
+                : ['number', 'email', 'date', 'time'].includes(
                     field.field_type
                   )
                   ? field.field_type
@@ -330,196 +349,45 @@ export default function FormPreview({
   }
 
   return (
-    <div className="space-y-4">
-
-      {/* PREVIEW TOOLBAR */}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4">
-
-        <div>
-          <h3 className="font-semibold">
-            Interactive Form Preview
-          </h3>
-
-          <p className="text-xs text-gray-500">
-            Preview your current configuration draft.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-
-          <button
-            type="button"
-            onClick={() => setDevice('desktop')}
-            className={`rounded-lg px-3 py-2 text-sm ${
-              device === 'desktop'
-                ? 'bg-slate-700 text-white'
-                : 'bg-gray-100 text-gray-700'
-            }`}
-          >
-            Desktop
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setDevice('mobile')}
-            className={`rounded-lg px-3 py-2 text-sm ${
-              device === 'mobile'
-                ? 'bg-slate-700 text-white'
-                : 'bg-gray-100 text-gray-700'
-            }`}
-          >
-            Mobile
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setValues({})}
-            className="rounded-lg border px-3 py-2 text-sm"
-          >
-            Reset
-          </button>
-
-        </div>
-      </div>
-
-      {/* PREVIEW NOTICE */}
-
-      <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
-        Preview mode only. No package records,
-        emails, signatures, or photos will be saved.
-      </div>
-
-      {/* FORM CONTAINER */}
-
-      <div className="rounded-xl bg-gray-100 p-3 sm:p-6">
-
-        <div
-          className={`mx-auto w-full space-y-5 rounded-xl border bg-white p-4 shadow-sm ${
-            device === 'mobile'
-              ? 'max-w-[390px]'
-              : 'max-w-5xl'
-          }`}
-        >
-
-          <div className="border-b pb-4">
-
-            <h2 className="text-xl font-bold">
-              {formName}
-            </h2>
-
-            <p className="mt-1 text-xs text-gray-500">
-              Employee form preview
-            </p>
-
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+        <div><h3 className="font-semibold">Live preview</h3><p className="text-xs text-slate-500">Employee view · current draft</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg bg-slate-100 p-1">
+            {(['desktop', 'mobile'] as const).map(mode => <button key={mode} type="button" aria-pressed={device === mode} onClick={() => setDevice(mode)} className={`rounded-md px-3 py-2 text-xs font-medium capitalize ${device === mode ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500'}`}>{mode}</button>)}
           </div>
-
-          {visibleSections.length === 0 && (
-            <p className="py-6 text-center text-sm text-gray-500">
-              No visible sections.
-            </p>
-          )}
-
-          {visibleSections.map((section) => {
-            const sectionFields =
-              getFields(section.id);
-
-            return (
-              <section
-                key={section.id}
-                className="space-y-4 rounded-xl border p-4"
-              >
-
-                <div>
-
-                  <h3 className="font-semibold">
-                    {section.section_name}
-                  </h3>
-
-                  {section.description && (
-                    <p className="mt-1 text-xs text-gray-500">
-                      {section.description}
-                    </p>
-                  )}
-
-                </div>
-
-                {sectionFields.length === 0 && (
-                  <p className="text-xs text-gray-400">
-                    No visible fields.
-                  </p>
-                )}
-
-                <div
-                  className={`grid gap-4 ${
-                    device === 'mobile'
-                      ? 'grid-cols-1'
-                      : 'grid-cols-1 md:grid-cols-2'
-                  }`}
-                >
-
-                  {sectionFields.map((field) => (
-                    <div
-                      key={field.id}
-                      className={`space-y-1 ${
-                        [
-                          'textarea',
-                          'signature',
-                          'photo',
-                          'package_selector',
-                        ].includes(field.field_type) &&
-                        device === 'desktop'
-                          ? 'md:col-span-2'
-                          : ''
-                      }`}
-                    >
-
-                      {field.field_type !== 'checkbox' && (
-                        <label
-                          htmlFor={field.id}
-                          className="block text-sm font-medium"
-                        >
-
-                          {field.field_label}
-
-                          {field.required && (
-                            <span className="ml-1 text-red-500">
-                              *
-                            </span>
-                          )}
-
-                        </label>
-                      )}
-
+          <button type="button" onClick={() => setValues({})} className="rounded-lg px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100">Reset</button>
+        </div>
+      </div>
+      <div className="bg-slate-100 p-3 sm:p-6">
+        <div className={`mx-auto w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm ${device === 'mobile' ? 'max-w-[390px]' : 'max-w-3xl'}`}>
+          <header className="border-b border-slate-100 p-5 sm:p-7">
+            <div className="mb-3 inline-flex rounded-xl bg-blue-50 p-3 text-blue-700"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg></div>
+            <h2 className="text-2xl font-bold tracking-tight">{formName}</h2>
+            <p className="mt-2 text-xs text-slate-500">Fields marked <span className="text-red-600">*</span> are required.</p>
+          </header>
+          <div className="space-y-7 p-5 sm:p-7">
+            {visibleSections.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">Add a visible section to start building your form.</div>}
+            {visibleSections.map((section, index) => (
+              <section key={section.id} className={index ? 'space-y-4 border-t border-slate-200 pt-6' : 'space-y-4'}>
+                <div><h3 className="text-base font-semibold tracking-tight">{section.section_name}</h3>{section.description && <p className="mt-1 text-sm text-slate-500">{section.description}</p>}</div>
+                {getFields(section.id).length === 0 && <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No visible fields yet.</p>}
+                <div className={`grid gap-x-4 gap-y-5 ${device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+                  {getFields(section.id).map(field => (
+                    <div key={field.id} className={`min-w-0 space-y-2 ${device === 'desktop' && field.settings.layout_width !== 'half' ? 'sm:col-span-2' : ''}`}>
+                      {!['checkbox','boolean','instructions','divider'].includes(field.field_type) && <label htmlFor={field.id} className="block text-sm font-semibold text-slate-700">{field.field_label}{field.required && <span className="ml-1 text-red-600">*</span>}</label>}
                       {renderField(field)}
-
-                      {field.help_text && (
-                        <p className="text-xs text-gray-500">
-                          {field.help_text}
-                        </p>
-                      )}
-
+                      {field.help_text && field.field_type !== 'instructions' && <p className="text-xs leading-relaxed text-slate-500">{field.help_text}</p>}
                     </div>
                   ))}
-
                 </div>
-
               </section>
-            );
-          })}
-
-          <button
-            type="button"
-            disabled
-            className="w-full rounded-lg bg-blue-600 px-4 py-3 font-medium text-white opacity-60"
-          >
-            Submit — Preview Only
-          </button>
-
+            ))}
+            <button type="button" disabled className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white opacity-80">Submit form</button>
+          </div>
         </div>
-
       </div>
-
+      <p className="border-t border-slate-200 px-4 py-3 text-center text-xs text-slate-500">Preview only. No records, uploads or emails are saved.</p>
     </div>
   );
 }
