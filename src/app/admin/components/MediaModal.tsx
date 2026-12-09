@@ -1,6 +1,7 @@
 
 'use client';
 
+import DynamicRecordViewer from '@/components/records/DynamicRecordViewer';
 import type { MediaModalState } from '../types';
 
 interface MediaModalProps {
@@ -120,6 +121,7 @@ export default function MediaModal({
           )}
         </div>
 
+        {mediaModal.packageId && <DynamicRecordViewer packageId={mediaModal.packageId} deliveryId={mediaModal.deliveryId} externalPickupId={mediaModal.externalPickupId} mediaOnly />}
       </div>
 
     </div>

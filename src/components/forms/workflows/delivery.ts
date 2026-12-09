@@ -45,8 +45,9 @@ function packageIds(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
-function staffId(value: unknown): string {
-  const id = requiredText(value, 'Released by');
+function staffId(value: unknown): string | null {
+  const id = optionalText(value);
+  if (!id) return null;
 
   if (!UUID_PATTERN.test(id)) {
     throw new Error('Invalid staff selection.');
@@ -160,7 +161,7 @@ export async function submitDelivery(
   );
 
   const { data, error } = await supabase.rpc(
-    'submit_package_delivery',
+    'submit_package_delivery_flex',
     payload
   );
 

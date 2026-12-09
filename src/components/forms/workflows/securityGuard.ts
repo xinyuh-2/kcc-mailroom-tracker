@@ -25,11 +25,9 @@ function requiredText(
   return result;
 }
 
-function guardId(value: unknown): string {
-  const id = requiredText(
-    value,
-    'Security guard'
-  );
+function guardId(value: unknown): string | null {
+  const id = optionalText(value);
+  if (!id) return null;
 
   if (!UUID_PATTERN.test(id)) {
     throw new Error(
@@ -73,15 +71,9 @@ export function buildSecurityGuardPayload(
       values.received_by
     ),
 
-    p_found_building: requiredText(
-      values.found_building,
-      'Building found'
-    ),
+    p_found_building: optionalText(values.found_building),
 
-    p_found_location: requiredText(
-      values.found_location,
-      'Exact location found'
-    ),
+    p_found_location: optionalText(values.found_location),
 
     p_stored_location: optionalText(
       values.stored_location
@@ -113,7 +105,7 @@ export async function submitSecurityGuard(
     buildSecurityGuardPayload(submission);
 
   const { data, error } = await supabase.rpc(
-    'submit_security_guard_report',
+    'submit_security_guard_report_flex',
     payload
   );
 

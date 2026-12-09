@@ -56,10 +56,7 @@ export function buildIntakePayload(
   }
 
   return {
-    p_tracking_number: requiredText(
-      values.tracking_number,
-      'Tracking number'
-    ),
+    p_tracking_number: optionalText(values.tracking_number),
 
     p_recipient_name: optionalText(
       values.recipient_name
@@ -69,29 +66,17 @@ export function buildIntakePayload(
       values.recipient_email
     ),
 
-    p_carrier: requiredText(
-      values.carrier,
-      'Company'
-    ),
+    p_carrier: optionalText(values.carrier),
 
-    p_carrier_type: requiredText(
-      values.carrier_type,
-      'Service type'
-    ),
+    p_carrier_type: optionalText(values.carrier_type),
 
-    p_building: requiredText(
-      values.building,
-      'Building'
-    ),
+    p_building: optionalText(values.building),
 
     p_room_number: optionalText(
       values.room_number
     ),
 
-    p_staff_id: requiredText(
-      values.received_by,
-      'Processed by'
-    ),
+    p_staff_id: optionalText(values.received_by),
 
     p_notes: optionalText(
       values.notes
@@ -124,7 +109,7 @@ export async function submitIntake(
     options
   );
 
-  const matches = await findTrackingMatches(payload.p_tracking_number, payload.p_existing_package_id);
+  const matches = await findTrackingMatches(payload.p_tracking_number ?? '', payload.p_existing_package_id);
   if (matches.some(match => isBlockingMatch(match, payload.p_carrier))) {
     throw new Error('This pending package has already been logged.');
   }
@@ -133,7 +118,7 @@ export async function submitIntake(
   }
 
   const { data, error } = await supabase.rpc(
-    'submit_package_intake',
+    'submit_package_intake_flex',
     payload
   );
 

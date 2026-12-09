@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import DynamicRecordViewer from '@/components/records/DynamicRecordViewer';
 import { createWorker } from 'tesseract.js';
 import { supabase } from '@/lib/supabase';
 import { PackageItem } from '@/types/mailroom';
@@ -65,6 +66,7 @@ async function readTrackingNumberFromImageUrl(imageUrl: string): Promise<string 
 }
 
 export default function PackageLogTable({ packages, onExtractedTrackingNumber }: Props) {
+  const [selectedRecord, setSelectedRecord] = useState<PackageItem | null>(null);
   const [historySearch, setHistorySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Pending' | 'Delivered'>('All');
   const [selectedSignature, setSelectedSignature] = useState<{
@@ -213,6 +215,7 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
               <th className="p-3">Delivery Photo</th>
               <th className="p-3">Signature</th>
               <th className="p-3">Status</th>
+              <th className="p-3">Form details</th>
             </tr>
           </thead>
           <tbody className="font-semibold text-gray-800">
@@ -357,6 +360,7 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
                       {p.status}
                     </span>
                   </td>
+                  <td className="p-3"><button type="button" className="text-blue-700 underline" onClick={() => setSelectedRecord(p)}>Details</button></td>
                 </tr>
               );
             })}
@@ -364,6 +368,12 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
         </table>
       </div>
 
+      {selectedRecord && <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div className="bg-white rounded-xl p-5 w-full max-w-2xl max-h-[90vh] overflow-y-auto space-y-3">
+          <div className="flex justify-between"><h3 className="font-bold">Form details — {selectedRecord.tracking_number || selectedRecord.id}</h3><button type="button" onClick={() => setSelectedRecord(null)}>Close</button></div>
+          <DynamicRecordViewer packageId={selectedRecord.id} deliveryId={selectedRecord.delivery_id} externalPickupId={(selectedRecord as PackageItem & {external_pickup_id?: string | null}).external_pickup_id}/>
+        </div>
+      </div>}
       {/* Multi-Photo Preview Modal */}
       {selectedPhotos && (
         <div

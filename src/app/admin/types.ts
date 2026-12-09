@@ -57,6 +57,9 @@ export type AdminPackageRow = PackageItem & {
 };
 
 export type MediaModalState = {
+  packageId?: string;
+  deliveryId?: string | null;
+  externalPickupId?: string | null;
   title: string;
   subtitle: string;
   arrivalImageUrls: string[];

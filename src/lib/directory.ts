@@ -39,7 +39,7 @@ export async function saveToDirectory(entry: {
 export async function saveIntakeRecipient(entry: {
   name: string;
   email: string;
-  building: string;
+  building: string | null;
   room_number: string | null;
 }) {
   const name = entry.name.trim();

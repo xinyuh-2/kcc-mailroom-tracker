@@ -455,6 +455,9 @@ export function useAdminPackages(unlocked: boolean) {
       resolvedSig = (await resolveSignatureSource(rawSig)) || null;
     }
     setMediaModal({
+      packageId: pkg.id,
+      deliveryId: pkg.delivery_id,
+      externalPickupId: pkg.external_pickup_id,
       title: `Package #${pkg.internal_tracking_number || pkg.tracking_number}`,
       subtitle: `${pkg.recipient_name || 'Unknown'} • ${pkg.building || ''} ${pkg.room_number || ''}`,
       arrivalImageUrls:

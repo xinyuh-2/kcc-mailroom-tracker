@@ -64,8 +64,8 @@ export async function executeWorkflow(
           });
         }
       } catch (err) {
-        console.error('Recipient directory update failed:', err);
-        warnings.push('Package saved, but the recipient directory could not be updated. Do not submit the package again.');
+        console.warn('Recipient directory update failed:', err);
+        warnings.push('Package saved successfully, but the recipient directory could not be updated');
       }
       try {
         const { data, error } = await supabase.from('packages')
