@@ -1,8 +1,10 @@
-export type FormKey =
+export type BuiltInFormKey =
   | 'intake'
   | 'delivery'
   | 'security_guard'
   | 'external_pickup';
+
+export type FormKey = string;
 
 export type FieldType =
   | 'text'

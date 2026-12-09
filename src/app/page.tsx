@@ -9,10 +9,11 @@ import DeliveryTab from '@/components/DeliveryTab';
 import ExternalPickupTab from '@/components/ExternalPickupTab';
 import PackageLogTable from '@/components/PackageLogTable';
 
-type AppView = 'intake' | 'security' | 'delivery' | 'external-pickup'|'log';
+import FormNavigation from '@/components/FormNavigation';
+import { usePublishedForms } from '@/hooks/usePublishedForms';
 
 export default function PackageTrackerApp() {
-  const [activeView, setActiveView] = useState<AppView>('intake');
+  const [activeView, setActiveView] = useState<string>('intake');
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
 
@@ -107,6 +108,17 @@ export default function PackageTrackerApp() {
     refreshAll();
   }, []);
 
+  const { forms, loading, error, refresh } = usePublishedForms();
+  const order = ['intake', 'security_guard', 'delivery', 'external_pickup'];
+  const navigationForms = [...forms].sort((a, b) => {
+    const rank = (key: string) => order.includes(key) ? order.indexOf(key) : order.length;
+    return rank(a.form_key) - rank(b.form_key);
+  });
+  const available = forms.some((form) => form.form_key === activeView);
+  const view = activeView === 'log' || available
+    ? activeView
+    : navigationForms[0]?.form_key ?? 'log';
+
   const pendingCount = packages.filter((p) => p.status === 'Pending').length;
 
   return (
@@ -123,174 +135,30 @@ export default function PackageTrackerApp() {
             </p>
           </div>
 
-          {/* Top switcher for larger screens */}
-          <div className="hidden lg:flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('intake')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'intake'
-                  ? 'bg-blue-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Intake
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('security')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'security'
-                  ? 'bg-rose-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Security
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('delivery')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'delivery'
-                  ? 'bg-green-700 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Delivery
-            </button>
-            <button
-  type="button"
-  onClick={() => setActiveView('external-pickup')}
-  className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-    activeView === 'external-pickup'
-      ? 'bg-indigo-700 text-white'
-      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-  }`}
->
-  External Pickup
-</button>
-            <button
-              type="button"
-              onClick={() => setActiveView('log')}
-              className={`px-4 py-2 rounded-lg text-base font-extrabold transition-colors ${
-                activeView === 'log'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              Log ({packages.length})
-            </button>
-            <a
-              href="/admin"
-              className="px-4 py-2 rounded-lg font-bold text-sm bg-gray-900 text-white hover:bg-black"
-            >
-              Manager Admin
-            </a>
-          </div>
+          <FormNavigation forms={navigationForms} activeView={view}
+            onChange={setActiveView} packageCount={packages.length} />
         </div>
       </header>
 
-      {/* Main Scrollable View */}
-      <main
-  className={`${
-    activeView === 'log' ? 'max-w-7xl' : 'max-w-3xl'
-  } mx-auto px-3 sm:px-4 pt-4`}
->
-        {activeView === 'intake' && (
-          <IntakeTab directory={directory} onSaved={refreshAll} />
+      <main className={`${view === 'log' ? 'max-w-7xl' : 'max-w-3xl'} mx-auto px-3 sm:px-4 pt-4`}>
+        {error && (
+          <div role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-red-800">
+            Unable to load forms: {error}
+            <button type="button" className="ml-3 underline" onClick={() => void refresh()}>Retry</button>
+          </div>
         )}
-
-        {activeView === 'security' && (
-          <SecurityGuardTab directory={directory} onSaved={refreshAll} />
+        {loading && forms.length === 0 && !error && <p>Loading forms...</p>}
+        {view === 'intake' && <IntakeTab directory={directory} onSaved={refreshAll} />}
+        {view === 'security_guard' && <SecurityGuardTab directory={directory} onSaved={refreshAll} />}
+        {view === 'delivery' && <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />}
+        {view === 'external_pickup' && <ExternalPickupTab onSaved={refreshAll} />}
+        {view === 'log' && (!loading || forms.length > 0 || activeView === 'log') && <PackageLogTable packages={packages} />}
+        {view !== 'log' && !order.includes(view) && (
+          <p className="rounded-lg bg-amber-50 p-4">This form is published, but its submission workflow is not supported yet.</p>
         )}
-
-        {activeView === 'delivery' && (
-          <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />
-        )}
-{activeView === 'external-pickup' && (
-  <ExternalPickupTab onSaved={refreshAll} />
-)}
-{activeView === 'log' && (
-  <PackageLogTable packages={packages} />
-)}
       </main>
-
-      {/* AppSheet-style Bottom Navigation Bar for iPhone */}
-      <nav
-        aria-label="App views"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t-2 border-slate-300 grid grid-cols-5 shadow-lg"
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('intake');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'intake'
-              ? 'bg-blue-50 text-blue-800 border-t-4 border-t-blue-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Intake
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('security');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'security'
-              ? 'bg-rose-50 text-rose-800 border-t-4 border-t-rose-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Security
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('delivery');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold border-r border-slate-200 ${
-            activeView === 'delivery'
-              ? 'bg-green-50 text-green-800 border-t-4 border-t-green-700'
-              : 'text-slate-700'
-          }`}
-        >
-          Delivery
-        </button>
-        <button
-  type="button"
-  onClick={() => {
-    setActiveView('external-pickup');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }}
-  className={`py-3.5 text-center text-xs font-extrabold border-r border-slate-200 ${
-    activeView === 'external-pickup'
-      ? 'bg-indigo-50 text-indigo-800 border-t-4 border-t-indigo-700'
-      : 'text-slate-700'
-  }`}
->
-  External Pickup
-</button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView('log');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className={`py-3.5 text-center text-sm font-extrabold ${
-            activeView === 'log'
-              ? 'bg-slate-100 text-slate-950 border-t-4 border-t-slate-900'
-              : 'text-slate-700'
-          }`}
-        >
-          Log ({packages.length})
-        </button>
-      </nav>
+      <FormNavigation forms={navigationForms} activeView={view}
+        onChange={setActiveView} packageCount={packages.length} mobile />
     </div>
   );
 }
