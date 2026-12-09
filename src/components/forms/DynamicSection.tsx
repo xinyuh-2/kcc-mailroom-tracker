@@ -1,3 +1,4 @@
+
 'use client';
 
 import type { ReactNode } from 'react';
@@ -33,6 +34,7 @@ export default function DynamicSection({
       {section.description && (
         <p className="text-sm text-gray-500 whitespace-pre-wrap">{section.description}</p>
       )}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       {fields.map(field => {
         const props: DynamicFieldProps = {
           field,
@@ -42,11 +44,12 @@ export default function DynamicSection({
           disabled,
         };
         return (
-          <div key={field.field_key}>
+          <div key={field.field_key} className={field.settings.layout_width === 'half' ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
             {renderField ? renderField(props) : <DynamicField {...props} />}
           </div>
         );
       })}
+      </div>
     </fieldset>
   );
 }
