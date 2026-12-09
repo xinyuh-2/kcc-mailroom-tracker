@@ -11,28 +11,28 @@ export const WORKFLOW_REGISTRY: Record<
     type: 'package_intake',
     label: 'Package Intake',
     description: 'Create an incoming package record.',
-    ready: false,
+    ready: true,
   },
 
   package_delivery: {
     type: 'package_delivery',
     label: 'Package Delivery',
     description: 'Release packages and record delivery.',
-    ready: false,
+    ready: true,
   },
 
   external_pickup: {
     type: 'external_pickup',
     label: 'External Package Pickup',
     description: 'Record an external package pickup.',
-    ready: false,
+    ready: true,
   },
 
   security_guard: {
     type: 'security_guard',
     label: 'Security Guard Intake',
     description: 'Report unattended packages and mail.',
-    ready: false,
+    ready: true,
   },
 
   custom: {

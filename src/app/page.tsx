@@ -16,7 +16,7 @@ import { usePublishedForms } from '@/hooks/usePublishedForms';
 export default function PackageTrackerApp() {
   const [activeView, setActiveView] = useState<string>('intake');
   const [previewDynamicForm, setPreviewDynamicForm] =
-  useState(false);
+  useState(process.env.NODE_ENV === 'development');
 
 const isDevelopment =
   process.env.NODE_ENV === 'development';

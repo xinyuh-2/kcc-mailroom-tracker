@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 
 // Existing shared components
 import IntakeTab from '@/components/IntakeTab';
+import WorkflowForm from '@/components/forms/WorkflowForm';
 import DeliveryTab from '@/components/DeliveryTab';
 import SecurityGuardManager from '@/components/SecurityGuardManager';
 import SecurityGuardTab from '@/components/SecurityGuardTab';
@@ -46,6 +47,8 @@ const [signingOut, setSigningOut] = useState(false);
   useState<'form' | 'records'>('form');
 
   const admin = useAdminPackages(unlocked);
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const [previewDynamicForm, setPreviewDynamicForm] = useState(true);
 
 useEffect(() => {
   let mounted = true;
@@ -223,14 +226,26 @@ async function handleSignOut() {
           filteredPackages={admin.filteredPackages}
         />
 
+        {isDevelopment && ['intake', 'delivery', 'guard-intake', 'external-pickup'].includes(activeView) && (
+          <div className="mb-4 flex justify-end">
+            <button type="button" onClick={() => setPreviewDynamicForm(value => !value)} className="rounded-lg border bg-white px-4 py-2 text-sm font-medium">
+              {previewDynamicForm ? 'Use Original Form' : 'Preview New Form'}
+            </button>
+          </div>
+        )}
+
         {activeView === 'data-retention' && <DataRetentionTab />}
 
         {/* Package Intake Tab */}
         {activeView === 'intake' && (
-          <IntakeTab
+          (isDevelopment && previewDynamicForm ? (
+            <WorkflowForm key="intake" formKey="intake" directory={admin.directory} onSaved={admin.loadAllData} />
+          ) : (
+            <IntakeTab
             directory={admin.directory}
             onSaved={admin.loadAllData}
           />
+          ))
         )}
 
         {activeView === 'form-config' && (
@@ -239,11 +254,15 @@ async function handleSignOut() {
 
         {/* Package Delivery Tab */}
         {activeView === 'delivery' && (
-          <DeliveryTab
+          (isDevelopment && previewDynamicForm ? (
+            <WorkflowForm key="delivery" formKey="delivery" directory={admin.directory} onSaved={admin.loadAllData} />
+          ) : (
+            <DeliveryTab
             packages={admin.packages}
             directory={admin.directory}
             onSaved={admin.loadAllData}
           />
+          ))
         )}
 {/* External Package Pickup Tab */}
 {activeView === 'external-pickup' && (
@@ -278,7 +297,11 @@ async function handleSignOut() {
     </div>
 
     {externalPickupView === 'form' && (
-      <ExternalPickupTab onSaved={admin.loadAllData} />
+      (isDevelopment && previewDynamicForm ? (
+            <WorkflowForm key="external_pickup" formKey="external_pickup" directory={admin.directory} onSaved={admin.loadAllData} />
+          ) : (
+            <ExternalPickupTab onSaved={admin.loadAllData} />
+          ))
     )}
 
     {externalPickupView === 'records' && (
@@ -300,10 +323,14 @@ async function handleSignOut() {
 
         {/* Security Guard Intake Tab */}
         {activeView === 'guard-intake' && (
-          <SecurityGuardTab
+          (isDevelopment && previewDynamicForm ? (
+            <WorkflowForm key="security_guard" formKey="security_guard" directory={admin.directory} onSaved={admin.loadAllData} />
+          ) : (
+            <SecurityGuardTab
             directory={admin.directory}
             onSaved={admin.loadAllData}
           />
+          ))
         )}
 
         {/* Unattended Mail Review Tab */}
