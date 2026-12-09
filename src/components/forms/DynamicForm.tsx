@@ -15,6 +15,7 @@ import DynamicField, {
 import DynamicRosterField from './DynamicRosterField';
 import DynamicMediaField from './DynamicMediaField';
 import DynamicBarcodeField from './DynamicBarcodeField';
+import DynamicTrackingCheck from './DynamicTrackingCheck';
 import DynamicDirectoryField from './DynamicDirectoryField';
 import DynamicUnattendedSelector, { type UnattendedReport } from './DynamicUnattendedSelector';
 
@@ -328,9 +329,17 @@ function ConfiguredForm({
       type === 'qr_code'
     ) {
       return (
-        <DynamicBarcodeField
-          {...props}
-        />
+        <div className="space-y-2">
+          <DynamicBarcodeField {...props} />
+          {includeSystemFields && configuration.form_key === 'intake' &&
+            props.field.is_system && props.field.field_key === 'tracking_number' && (
+              <DynamicTrackingCheck
+                tracking={typeof props.value === 'string' ? props.value : ''}
+                carrier={form.values.carrier}
+                excludeId={selectedReport?.id}
+              />
+            )}
+        </div>
       );
     }
 

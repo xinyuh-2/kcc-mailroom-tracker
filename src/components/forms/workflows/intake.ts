@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import type { WorkflowSubmission } from './types';
+import { findTrackingMatches, isBlockingMatch } from './tracking';
 
 interface IntakeOptions {
   existingPackageId?: string | null;
@@ -123,12 +124,23 @@ export async function submitIntake(
     options
   );
 
+  const matches = await findTrackingMatches(payload.p_tracking_number, payload.p_existing_package_id);
+  if (matches.some(match => isBlockingMatch(match, payload.p_carrier))) {
+    throw new Error('This pending package has already been logged.');
+  }
+  if (matches.length && !window.confirm('An existing record has this tracking number. Have you reviewed it and confirmed this is a different package?')) {
+    throw new Error('Intake cancelled for tracking number review.');
+  }
+
   const { data, error } = await supabase.rpc(
     'submit_package_intake',
     payload
   );
 
   if (error) {
+    if (error.code === '23505' && error.message.includes('idx_packages_unique_pending_tracking')) {
+      throw new Error('This pending package has already been logged.');
+    }
     throw new Error(error.message);
   }
 
