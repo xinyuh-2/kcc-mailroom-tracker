@@ -8,12 +8,18 @@ import SecurityGuardTab from '@/components/SecurityGuardTab';
 import DeliveryTab from '@/components/DeliveryTab';
 import ExternalPickupTab from '@/components/ExternalPickupTab';
 import PackageLogTable from '@/components/PackageLogTable';
+import WorkflowForm from '@/components/forms/WorkflowForm';
 
 import FormNavigation from '@/components/FormNavigation';
 import { usePublishedForms } from '@/hooks/usePublishedForms';
 
 export default function PackageTrackerApp() {
   const [activeView, setActiveView] = useState<string>('intake');
+  const [previewDynamicForm, setPreviewDynamicForm] =
+  useState(false);
+
+const isDevelopment =
+  process.env.NODE_ENV === 'development';
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
 
@@ -148,7 +154,52 @@ export default function PackageTrackerApp() {
           </div>
         )}
         {loading && forms.length === 0 && !error && <p>Loading forms...</p>}
-        {view === 'intake' && <IntakeTab directory={directory} onSaved={refreshAll} />}
+
+{view === 'intake' && (
+  <div className="space-y-4">
+    {isDevelopment && (
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white p-3">
+        <div>
+          <p className="text-sm font-semibold">
+            Form Engine
+          </p>
+
+          <p className="text-xs text-slate-500">
+            {previewDynamicForm
+              ? 'Universal form preview'
+              : 'Original intake interface'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            setPreviewDynamicForm(previous => !previous)
+          }
+          className="rounded-lg bg-slate-800 px-3 py-2 text-sm font-medium text-white"
+        >
+          {previewDynamicForm
+            ? 'Use Original'
+            : 'Preview New Form'}
+        </button>
+      </div>
+    )}
+
+    {isDevelopment && previewDynamicForm ? (
+      <WorkflowForm
+        formKey="intake"
+        directory={directory}
+        onSaved={refreshAll}
+      />
+    ) : (
+      <IntakeTab
+        directory={directory}
+        onSaved={refreshAll}
+      />
+    )}
+  </div>
+)}
+
         {view === 'security_guard' && <SecurityGuardTab directory={directory} onSaved={refreshAll} />}
         {view === 'delivery' && <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />}
         {view === 'external_pickup' && <ExternalPickupTab onSaved={refreshAll} />}

@@ -1,81 +1,437 @@
+
 'use client';
 
-import { useId, useRef, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { useEffect, useId, useRef, useState } from 'react';
+import { uploadWorkflowMedia } from '@/components/forms/workflows/media';
 import type { DynamicFieldProps } from './DynamicField';
 
-export interface DynamicMediaFieldProps extends DynamicFieldProps {
+export interface DynamicMediaFieldProps
+  extends DynamicFieldProps {
+  formKey?: string;
   getSubmissionId: () => string;
   onBusyChange?: (busy: boolean) => void;
 }
 
-export default function DynamicMediaField({ field, value, onChange, error, disabled = false, getSubmissionId, onBusyChange }: DynamicMediaFieldProps) {
+export default function DynamicMediaField({
+  field,
+  value,
+  onChange,
+  error,
+  disabled = false,
+  formKey = '',
+  getSubmissionId,
+  onBusyChange,
+}: DynamicMediaFieldProps) {
   const id = useId();
-  const canvas = useRef<HTMLCanvasElement>(null);
+
+  const canvas = useRef<HTMLCanvasElement | null>(null);
   const drawing = useRef(false);
   const lock = useRef(false);
-  const [hasInk, setHasInk] = useState(false);
+  const mounted = useRef(true);
+
   const [busy, setBusy] = useState(false);
+  const [hasInk, setHasInk] = useState(false);
   const [message, setMessage] = useState('');
-  const paths = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
+  useEffect(() => {
+    mounted.current = true;
+
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const signature = field.field_type === 'signature';
-  const configured = Number(field.settings.max_files ?? 4);
-  const max = signature ? 1 : Math.min(10, Math.max(1, Number.isFinite(configured) ? Math.floor(configured) : 4));
-  const allowed = signature ? ['image/png'] : ['image/jpeg', 'image/png', 'image/webp', ...(field.field_type === 'file' ? ['application/pdf'] : [])];
+
+  const paths = Array.isArray(value)
+    ? value.filter(
+        (item): item is string =>
+          typeof item === 'string'
+      )
+    : [];
+
+  const configuredMax = Number(
+    field.settings?.max_files ?? 4
+  );
+
+  const max = signature
+    ? 1
+    : Number.isFinite(configuredMax)
+      ? Math.max(1, Math.min(10, Math.floor(configuredMax)))
+      : 4;
+
+  const allowed = signature
+    ? ['image/png']
+    : field.field_type === 'file'
+      ? [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'application/pdf',
+        ]
+      : [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+        ];
+
   const blocked = disabled || busy;
 
-  async function upload(files: File[]) {
-    if (disabled || lock.current || !files.length) return;
-    setMessage('');
-    if (paths.length + files.length > max) { setMessage(`Maximum ${max} attachment(s).`); return; }
-    if (files.some(f => !allowed.includes(f.type) || f.size === 0 || f.size > 10 * 1024 * 1024)) { setMessage('Unsupported file type or file exceeds 10 MB.'); return; }
+  function beginUpload() {
+    if (disabled || lock.current) return false;
+
     lock.current = true;
     setBusy(true);
+    setMessage('');
     onBusyChange?.(true);
-    const uploaded: string[] = [];
-    try {
-      const { data, error: authError } = await supabase.auth.getUser();
-      if (authError || !data.user) throw new Error('Sign in before uploading attachments.');
-      const submissionId = getSubmissionId();
-      if (!/^[a-zA-Z0-9_-]+$/.test(field.field_key)) throw new Error('Invalid field key.');
-      for (const file of files) {
-        const extension = file.type === 'image/png' ? 'png' : file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'pdf';
-        const path = `${data.user.id}/${submissionId}/${field.field_key}/${crypto.randomUUID()}.${extension}`;
-        const { error: uploadError } = await supabase.storage.from('custom-form-media').upload(path, file, { contentType: file.type, upsert: false });
-        if (uploadError) throw uploadError;
-        uploaded.push(path);
-      }
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String(err.message) : 'Upload failed.');
-    } finally {
-      if (uploaded.length) onChange([...paths, ...uploaded]);
-      lock.current = false;
+
+    return true;
+  }
+
+  function finishUpload() {
+    lock.current = false;
+
+    if (mounted.current) {
       setBusy(false);
-      onBusyChange?.(false);
+    }
+
+    onBusyChange?.(false);
+  }
+
+  async function uploadFiles(files: File[]) {
+    if (!files.length) return;
+
+    if (paths.length + files.length > max) {
+      throw new Error(
+        `Maximum ${max} attachment(s).`
+      );
+    }
+
+    if (
+      files.some(
+        file =>
+          !allowed.includes(file.type) ||
+          file.size === 0 ||
+          file.size > 10 * 1024 * 1024
+      )
+    ) {
+      throw new Error(
+        'Unsupported file type or file exceeds 10 MB.'
+      );
+    }
+
+    const uploaded: string[] = [];
+
+    try {
+      const submissionId = getSubmissionId();
+
+      for (const file of files) {
+        if (!mounted.current) break;
+
+        const result = await uploadWorkflowMedia(
+          file,
+          {
+            formKey,
+            fieldKey: field.field_key,
+            fieldType: field.field_type,
+            isSystem: field.is_system,
+            submissionId,
+          }
+        );
+
+        uploaded.push(result);
+      }
+    } finally {
+      if (mounted.current && uploaded.length) {
+        onChange([...paths, ...uploaded]);
+      }
+    }
+  }
+
+  function showError(err: unknown) {
+    if (!mounted.current) return;
+
+    setMessage(
+      err instanceof Error
+        ? err.message
+        : typeof err === 'object' &&
+            err !== null &&
+            'message' in err
+          ? String(err.message)
+          : 'Upload failed.'
+    );
+  }
+
+  async function upload(files: File[]) {
+    if (!files.length || !beginUpload()) return;
+
+    try {
+      await uploadFiles(files);
+    } catch (err) {
+      showError(err);
+    } finally {
+      finishUpload();
+    }
+  }
+
+  async function saveSignature() {
+    const c = canvas.current;
+
+    if (
+      !c ||
+      !hasInk ||
+      paths.length > 0 ||
+      !beginUpload()
+    ) {
+      return;
+    }
+
+    drawing.current = false;
+
+    try {
+      const blob = await new Promise<Blob>(
+        (resolve, reject) => {
+          c.toBlob(
+            result => {
+              if (result) {
+                resolve(result);
+              } else {
+                reject(
+                  new Error(
+                    'Could not capture signature.'
+                  )
+                );
+              }
+            },
+            'image/png'
+          );
+        }
+      );
+
+      if (!mounted.current) return;
+
+      const file = new File(
+        [blob],
+        'signature.png',
+        { type: 'image/png' }
+      );
+
+      await uploadFiles([file]);
+    } catch (err) {
+      showError(err);
+    } finally {
+      finishUpload();
     }
   }
 
   function clearCanvas() {
+    if (lock.current) return;
+
     const c = canvas.current;
-    c?.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+
+    if (c) {
+      c.getContext('2d')?.clearRect(
+        0,
+        0,
+        c.width,
+        c.height
+      );
+    }
+
     drawing.current = false;
     setHasInk(false);
+    setMessage('');
   }
 
   if (!field.visible) return null;
-  return <div className="space-y-2">
-    <label htmlFor={id} className="block text-sm font-medium">{field.field_label}{field.required && <span className="text-red-600"> *</span>}</label>
-    {signature && paths.length === 0 ? <>
-      <canvas id={id} ref={canvas} width={600} height={200} aria-label={field.field_label} className="w-full rounded-lg border border-gray-400 bg-white touch-none"
-        onPointerDown={e => { if (blocked) return; const c = e.currentTarget; const r = c.getBoundingClientRect(); const ctx = c.getContext('2d'); if (!ctx) return; c.setPointerCapture(e.pointerId); drawing.current = true; ctx.strokeStyle = '#111827'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo((e.clientX-r.left)*c.width/r.width, (e.clientY-r.top)*c.height/r.height); }}
-        onPointerMove={e => { if (!drawing.current || blocked) return; const c = e.currentTarget; const r = c.getBoundingClientRect(); const ctx = c.getContext('2d'); if (!ctx) return; ctx.lineTo((e.clientX-r.left)*c.width/r.width, (e.clientY-r.top)*c.height/r.height); ctx.stroke(); setHasInk(true); }}
-        onPointerUp={() => { drawing.current = false; }} onPointerCancel={() => { drawing.current = false; }} onLostPointerCapture={() => { drawing.current = false; }} />
-      <div className="flex gap-2"><button type="button" disabled={blocked} onClick={clearCanvas} className="rounded border px-3 py-2">Clear</button><button type="button" disabled={blocked || !hasInk} className="rounded bg-blue-700 px-3 py-2 text-white disabled:opacity-50" onClick={() => { canvas.current?.toBlob(blob => { if (blob) void upload([new File([blob], 'signature.png', { type: 'image/png' })]); else setMessage('Could not capture signature.'); }, 'image/png'); }}>Save signature</button></div>
-    </> : !signature && paths.length < max ? <input id={id} type="file" accept={allowed.join(',')} multiple={max-paths.length > 1} disabled={blocked} onChange={e => { const files = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; void upload(files); }} className="block w-full text-sm" /> : null}
-    {paths.map((path, index) => <div key={path} className="flex items-center justify-between rounded border p-2 text-sm"><span>{signature ? 'Signature saved' : `Attachment ${index + 1} (${path.split('.').pop()})`}</span><button type="button" disabled={blocked} className="text-red-700" onClick={() => { onChange(paths.filter(p => p !== path)); setHasInk(false); }}>Remove</button></div>)}
-    <p className="text-xs text-gray-500">{paths.length}/{max} saved. Maximum 10 MB per file.</p>
-    {busy && <p role="status">Uploading…</p>}
-    {field.help_text && <p className="text-xs text-gray-500">{field.help_text}</p>}
-    {(message || error) && <p role="alert" className="text-sm text-red-600">{message || error}</p>}
-  </div>;
+
+  return (
+    <div className="space-y-2">
+      <label
+        htmlFor={id}
+        className="block text-sm font-medium"
+      >
+        {field.field_label}
+
+        {field.required && (
+          <span className="text-red-600"> *</span>
+        )}
+      </label>
+
+      {signature && paths.length === 0 ? (
+        <>
+          <canvas
+            id={id}
+            ref={canvas}
+            width={600}
+            height={200}
+            aria-label={field.field_label}
+            className="w-full rounded-lg border border-gray-400 bg-white touch-none"
+            onPointerDown={e => {
+              if (blocked || lock.current) return;
+
+              const c = e.currentTarget;
+              const r = c.getBoundingClientRect();
+              const ctx = c.getContext('2d');
+
+              if (!ctx || !r.width || !r.height) return;
+
+              c.setPointerCapture(e.pointerId);
+
+              drawing.current = true;
+
+              ctx.strokeStyle = '#111827';
+              ctx.lineWidth = 3;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+
+              ctx.beginPath();
+
+              ctx.moveTo(
+                (e.clientX - r.left) *
+                  c.width / r.width,
+                (e.clientY - r.top) *
+                  c.height / r.height
+              );
+            }}
+            onPointerMove={e => {
+              if (
+                !drawing.current ||
+                blocked ||
+                lock.current
+              ) {
+                return;
+              }
+
+              const c = e.currentTarget;
+              const r = c.getBoundingClientRect();
+              const ctx = c.getContext('2d');
+
+              if (!ctx || !r.width || !r.height) return;
+
+              ctx.lineTo(
+                (e.clientX - r.left) *
+                  c.width / r.width,
+                (e.clientY - r.top) *
+                  c.height / r.height
+              );
+
+              ctx.stroke();
+              setHasInk(true);
+            }}
+            onPointerUp={() => {
+              drawing.current = false;
+            }}
+            onPointerCancel={() => {
+              drawing.current = false;
+            }}
+            onLostPointerCapture={() => {
+              drawing.current = false;
+            }}
+          />
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={clearCanvas}
+              className="rounded border px-3 py-2 disabled:opacity-50"
+            >
+              Clear
+            </button>
+
+            <button
+              type="button"
+              disabled={blocked || !hasInk}
+              onClick={() => void saveSignature()}
+              className="rounded bg-blue-700 px-3 py-2 text-white disabled:opacity-50"
+            >
+              {busy
+                ? 'Saving signature...'
+                : 'Save signature'}
+            </button>
+          </div>
+        </>
+      ) : !signature && paths.length < max ? (
+        <input
+          id={id}
+          type="file"
+          accept={allowed.join(',')}
+          multiple={max - paths.length > 1}
+          disabled={blocked}
+          onChange={e => {
+            const files = Array.from(
+              e.currentTarget.files ?? []
+            );
+
+            e.currentTarget.value = '';
+
+            void upload(files);
+          }}
+          className="block w-full text-sm"
+        />
+      ) : null}
+
+      {paths.map((path, index) => (
+        <div
+          key={`${index}:${path}`}
+          className="flex items-center justify-between rounded border p-2 text-sm"
+        >
+          <span>
+            {signature
+              ? 'Signature saved'
+              : `Attachment ${index + 1}`}
+          </span>
+
+          <button
+            type="button"
+            disabled={blocked}
+            className="text-red-700 disabled:opacity-50"
+            onClick={() => {
+              if (lock.current) return;
+
+              onChange(
+                paths.filter(
+                  (_, i) => i !== index
+                )
+              );
+
+              setHasInk(false);
+              setMessage('');
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      ))}
+
+      <p className="text-xs text-gray-500">
+        {paths.length}/{max} saved.
+        Maximum 10 MB per file.
+      </p>
+
+      {busy && (
+        <p role="status" className="text-sm">
+          {signature
+            ? 'Saving signature...'
+            : 'Uploading attachments...'}
+        </p>
+      )}
+
+      {field.help_text && (
+        <p className="text-xs text-gray-500">
+          {field.help_text}
+        </p>
+      )}
+
+      {(message || error) && (
+        <p
+          role="alert"
+          className="text-sm text-red-600"
+        >
+          {message || error}
+        </p>
+      )}
+    </div>
+  );
 }

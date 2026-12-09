@@ -39,7 +39,35 @@ function validateField(f: FormField, v: unknown): string | undefined {
     case 'staff_selector': case 'security_guard_selector':
       if (typeof v !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return invalid;
       break;
-    case 'package_selector': return 'Custom package selection is not supported yet.';
+      case 'package_selector': {
+  if (!f.is_system) {
+    return 'Custom package selection is not supported yet.';
+  }
+
+  if (
+    !Array.isArray(v) ||
+    v.some(
+      item =>
+        typeof item !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item)
+    )
+  ) {
+    return invalid;
+  }
+
+  if (new Set(v).size !== v.length) {
+    return 'Duplicate package selections are not allowed.';
+  }
+
+  if (
+    f.settings.multiple === false &&
+    v.length > 1
+  ) {
+    return 'Select only one package.';
+  }
+
+  break;
+}
     default:
       if (typeof v !== 'string') return invalid;
       if (f.field_type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return invalid;
@@ -51,11 +79,26 @@ function validateField(f: FormField, v: unknown): string | undefined {
 
 // Mount the consuming form with a key containing form_key and version.
 // This prevents values from an old configuration being submitted under a new version.
-export function useDynamicForm(configuration: FormConfiguration | null) {
-  const fields = useMemo(() => (configuration?.sections ?? [])
-    .filter(s => s.visible)
-    .sort((a, b) => a.display_order - b.display_order)
-    .flatMap(s => s.fields.filter(f => f.visible && !f.is_system).sort((a, b) => a.display_order - b.display_order)), [configuration]);
+export function useDynamicForm(
+  configuration: FormConfiguration | null,
+  includeSystemFields = false
+){
+const fields = useMemo(
+  () =>
+    (configuration?.sections ?? [])
+      .filter(s => s.visible)
+      .sort((a, b) => a.display_order - b.display_order)
+      .flatMap(s =>
+        s.fields
+          .filter(
+            f =>
+              f.visible &&
+              (includeSystemFields || !f.is_system)
+          )
+          .sort((a, b) => a.display_order - b.display_order)
+      ),
+  [configuration, includeSystemFields]
+);
   const [overrides, setOverrides] = useState<Values>({});
   const [errors, setErrors] = useState<Errors>({});
   const submissionRef = useRef<string | null>(null);
@@ -90,13 +133,40 @@ export function useDynamicForm(configuration: FormConfiguration | null) {
   }
 
   function prepareSubmission() {
-    if (!validate() || !configuration) return null;
+  if (!validate() || !configuration) return null;
+
+  const systemValues: Values = {};
+  const customValues: Values = {};
+
+  for (const field of fields) {
+    if (displayOnly.has(field.field_type)) continue;
+
+    const value = missing(values[field.field_key])
+      ? null
+      : values[field.field_key];
+
+    if (field.is_system) {
+      systemValues[field.field_key] = value;
+    } else {
+      customValues[field.field_key] = value;
+    }
+  }
+
+  const payload = {
+    p_configuration_version: configuration.version,
+    p_submission_id: getSubmissionId(),
+    p_custom_values: customValues,
+  };
+
+  if (includeSystemFields) {
     return {
-      p_configuration_version: configuration.version,
-      p_submission_id: getSubmissionId(),
-      p_custom_values: Object.fromEntries(fields.filter(f => !displayOnly.has(f.field_type)).map(f => [f.field_key, missing(values[f.field_key]) ? null : values[f.field_key]])),
+      ...payload,
+      p_system_values: systemValues,
     };
   }
+
+  return payload;
+}
 
   function reset() {
     setOverrides({});
