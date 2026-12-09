@@ -34,3 +34,27 @@ export async function saveToDirectory(entry: {
     { onConflict: 'email' }
   );
 }
+
+ // Strict helper for the new workflow; legacy callers remain unchanged.
+export async function saveIntakeRecipient(entry: {
+  name: string;
+  email: string;
+  building: string;
+  room_number: string | null;
+}) {
+  const name = entry.name.trim();
+  const email = entry.email.trim().toLowerCase();
+  if (!name || !email) return;
+
+  const { error } = await supabase
+    .from('recipient_directory')
+    .upsert({
+      name,
+      email,
+      building: entry.building,
+      room_number: entry.room_number,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'email' });
+
+  if (error) throw new Error(error.message);
+}

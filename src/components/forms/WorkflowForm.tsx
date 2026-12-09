@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import type { DirectoryEntry } from '@/types/mailroom';
 import UniversalForm from './UniversalForm';
 import type { DynamicSubmission } from './DynamicForm';
@@ -27,6 +28,7 @@ export default function WorkflowForm({
   directory = [],
   onSaved,
 }: WorkflowFormProps) {
+  const [warnings, setWarnings] = useState<string[]>([]);
   const workflow = getWorkflow(formKey);
   const previewOnly = !workflow.ready && process.env.NODE_ENV === 'development' && formKey === 'intake';
 
@@ -39,17 +41,21 @@ export default function WorkflowForm({
       );
     }
 
+    setWarnings([]);
     const result = await executeWorkflow(
       formKey,
       submission,
       options
     );
 
+    setWarnings(result.warnings ?? []);
+
     // The database submission has succeeded.
     // A refresh failure must not cause resubmission.
     try {
       await onSaved?.(result);
     } catch (err) {
+      setWarnings(previous => [...previous, 'Record saved, but refresh failed. Refresh the page; do not submit again.']);
       console.error(
         'Record saved, but refresh failed:',
         err
@@ -73,6 +79,12 @@ export default function WorkflowForm({
             Submissions and attachment uploads
             are unavailable.
           </p>
+        </div>
+      )}
+
+      {warnings.length > 0 && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+          {warnings.map(warning => <p key={warning}>{warning}</p>)}
         </div>
       )}
 

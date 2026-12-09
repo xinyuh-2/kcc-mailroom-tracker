@@ -1,4 +1,5 @@
-import { submitIntake } from './intake';
+import { saveIntakeRecipient } from '@/lib/directory';
+import { submitIntake, buildIntakePayload } from './intake';
 import { submitDelivery } from './delivery';
 import { submitExternalPickup } from './externalPickup';
 import { submitSecurityGuard } from './securityGuard';
@@ -17,6 +18,7 @@ export interface WorkflowExecutionResult {
   recordId: string;
   formKey: string;
   workflowType: string;
+  warnings?: string[];
 }
 
 export async function executeWorkflow(
@@ -36,10 +38,11 @@ export async function executeWorkflow(
   }
 
   let recordId: string;
+  const warnings: string[] = [];
 
   switch (workflow.type) {
 
-    case 'package_intake':
+    case 'package_intake': {
       recordId = await submitIntake(
         submission,
         {
@@ -47,7 +50,22 @@ export async function executeWorkflow(
             options.existingPackageId ?? null,
         }
       );
+      try {
+        const payload = buildIntakePayload(submission, options);
+        if (payload.p_recipient_name && payload.p_recipient_email) {
+          await saveIntakeRecipient({
+            name: payload.p_recipient_name,
+            email: payload.p_recipient_email,
+            building: payload.p_building,
+            room_number: payload.p_room_number,
+          });
+        }
+      } catch (err) {
+        console.error('Recipient directory update failed:', err);
+        warnings.push('Package saved, but the recipient directory could not be updated. Do not submit the package again.');
+      }
       break;
+    }
 
     case 'package_delivery':
       recordId = await submitDelivery(
@@ -92,5 +110,6 @@ export async function executeWorkflow(
     recordId,
     formKey,
     workflowType: workflow.type,
+    warnings,
   };
 }
