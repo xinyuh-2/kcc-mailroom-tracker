@@ -3,10 +3,6 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { DirectoryEntry, PackageItem } from '@/types/mailroom';
 import { fetchDirectory } from '@/lib/directory';
-import IntakeTab from '@/components/IntakeTab';
-import SecurityGuardTab from '@/components/SecurityGuardTab';
-import DeliveryTab from '@/components/DeliveryTab';
-import ExternalPickupTab from '@/components/ExternalPickupTab';
 import PackageLogTable from '@/components/PackageLogTable';
 import WorkflowForm from '@/components/forms/WorkflowForm';
 
@@ -15,11 +11,6 @@ import { usePublishedForms } from '@/hooks/usePublishedForms';
 
 export default function PackageTrackerApp() {
   const [activeView, setActiveView] = useState<string>('intake');
-  const [previewDynamicForm, setPreviewDynamicForm] =
-  useState(process.env.NODE_ENV === 'development');
-
-const isDevelopment =
-  process.env.NODE_ENV === 'development';
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
 
@@ -115,7 +106,6 @@ const isDevelopment =
   }, []);
 
   const { forms, loading, error, refresh } = usePublishedForms();
-  const order = ['intake', 'security_guard', 'delivery', 'external_pickup'];
   const navigationForms = forms;
   const available = forms.some((form) => form.form_key === activeView);
   const view = activeView === 'log' || available
@@ -152,38 +142,12 @@ const isDevelopment =
         )}
         {loading && forms.length === 0 && !error && <p>Loading forms...</p>}
 
-        {order.includes(view) && (
-          <div className="space-y-4">
-            {isDevelopment && (
-              <button type="button" className="rounded-lg bg-slate-800 px-3 py-2 text-white" onClick={() => setPreviewDynamicForm(v => !v)}>
-                {previewDynamicForm ? 'Use Original' : 'Preview New Form'}
-              </button>
-            )}
-            {isDevelopment && previewDynamicForm ? (
-              <WorkflowForm key={view} formKey={view} directory={directory} onSaved={refreshAll} />
-            ) : (
-              <>
-                {view === 'intake' && <IntakeTab directory={directory} onSaved={refreshAll} />}
-                {view === 'delivery' && <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />}
-                {view === 'security_guard' && <SecurityGuardTab directory={directory} onSaved={refreshAll} />}
-                {view === 'external_pickup' && <ExternalPickupTab onSaved={refreshAll} />}
-              </>
-            )}
+        {view === 'log' && (!loading || forms.length > 0 || activeView === 'log') && <PackageLogTable packages={packages} />}
+        {view !== 'log' && forms.some(form => form.form_key === view) && (
+          <div className="rounded-xl border bg-white p-4 sm:p-6">
+            <WorkflowForm key={view} formKey={view} directory={directory} onSaved={refreshAll} />
           </div>
         )}
-        {view === 'log' && (!loading || forms.length > 0 || activeView === 'log') && <PackageLogTable packages={packages} />}
-        {view !== 'log' &&
-  !order.includes(view) &&
-  forms.some(form => form.form_key === view) && (
-    <div className="rounded-xl border bg-white p-4 sm:p-6">
-      <WorkflowForm
-        key={view}
-        formKey={view}
-        directory={directory}
-        onSaved={refreshAll}
-      />
-    </div>
-)}
       </main>
       <FormNavigation forms={navigationForms} activeView={view}
         onChange={setActiveView} packageCount={packages.length} mobile />
