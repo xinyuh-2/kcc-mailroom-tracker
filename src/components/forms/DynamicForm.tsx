@@ -33,6 +33,8 @@ export interface DynamicSubmission {
   p_custom_values: Record<string, unknown>;
   p_system_values?: Record<string, unknown>;
   existingPackageId?: string | null;
+  recipientName?: string;
+  packageIds?: string[];
 }
 
 export interface DynamicFormProps {
@@ -52,7 +54,12 @@ export interface DynamicFormProps {
 export default function DynamicForm(
   props: DynamicFormProps
 ) {
-  const config = props.configuration;
+  const original = props.configuration;
+  // Adapt the legacy guard dropdown to the live roster for system values only.
+  const config: FormConfiguration | null = original?.form_key === 'security_guard' && props.includeSystemFields ? {
+    ...original,
+    sections: original.sections.map(section => ({ ...section, fields: section.fields.map(field => field.is_system && field.field_key === 'received_by' ? { ...field, field_type: 'security_guard_selector' as const } : field) }))
+  } : original;
 
   if (!config?.enabled) {
     return (
@@ -91,13 +98,14 @@ function ConfiguredForm({
     includeSystemFields
   );
 
+  const [selectedPackages, setSelectedPackages] = useState<SelectablePackage[]>([]);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState('');
   const [success, setSuccess] = useState(false);
   const [resetKey, setResetKey] = useState(0);
   const [selectedReport, setSelectedReport] = useState<UnattendedReport | null>(null);
-  const showUnattended = includeSystemFields && configuration.form_key === 'intake' && previewOnly;
+  const showUnattended = includeSystemFields && configuration.form_key === 'intake';
 
   const [signatureResetKey, setSignatureResetKey] =
     useState(0);
@@ -170,6 +178,7 @@ function ConfiguredForm({
   function handlePackagesChange(
     packages: SelectablePackage[]
   ) {
+    setSelectedPackages(packages);
     const first = packages[0];
 
     const email =
@@ -420,6 +429,10 @@ function ConfiguredForm({
     setMessage('');
     setSuccess(false);
 
+    if (configuration.form_key === 'external_pickup' && !selectedPackages.length) {
+      setMessage('Select at least one pending package.');
+      return;
+    }
     const payload =
       form.prepareSubmission();
 
@@ -429,8 +442,9 @@ function ConfiguredForm({
     setSaving(true);
 
     try {
-      await onSubmit({ ...payload, ...(configuration.form_key === 'intake' && selectedReport ? { existingPackageId: selectedReport.id } : {}) });
+      await onSubmit({ ...payload, ...(configuration.form_key === 'external_pickup' ? { packageIds: selectedPackages.map(pkg => pkg.id) } : {}), ...(configuration.form_key === 'delivery' ? { recipientName: selectedPackages[0]?.recipient_name ?? '' } : {}), ...(configuration.form_key === 'intake' && selectedReport ? { existingPackageId: selectedReport.id } : {}) });
       setSelectedReport(null);
+      setSelectedPackages([]);
 
       // Reset only after successful submission.
       form.reset();
@@ -490,6 +504,16 @@ function ConfiguredForm({
         <strong>Internal Tracking Number</strong>
         <p>{selectedReport ? selectedReport.internal_tracking_number || 'Not assigned' : 'Generated automatically when saved.'}</p>
       </div>}
+      {includeSystemFields && configuration.form_key === 'external_pickup' && !form.fields.some(f => f.is_system && f.field_type === 'package_selector') && (
+        <DynamicPackageSelector
+          key={`external-packages:${resetKey}`}
+          field={{ field_key: 'package_ids', field_label: 'Packages for pickup', field_type: 'package_selector', keyboard_type: 'default', validation_type: 'none', required: true, visible: true, is_system: true, display_order: 0, default_value: null, settings: { multiple: true }, options: [], placeholder: null, help_text: null }}
+          value={selectedPackages.map(pkg => pkg.id)}
+          onChange={() => {}}
+          onPackagesChange={handlePackagesChange}
+          disabled={blocked}
+        />
+      )}
       {/* Configurable form sections */}
 
       <div

@@ -1,3 +1,4 @@
+import { supabase } from '@/lib/supabase';
 import { saveIntakeRecipient } from '@/lib/directory';
 import { submitIntake, buildIntakePayload } from './intake';
 import { submitDelivery } from './delivery';
@@ -19,6 +20,7 @@ export interface WorkflowExecutionResult {
   formKey: string;
   workflowType: string;
   warnings?: string[];
+  internalTrackingNumber?: string;
 }
 
 export async function executeWorkflow(
@@ -38,6 +40,7 @@ export async function executeWorkflow(
   }
 
   let recordId: string;
+  let internalTrackingNumber: string | undefined;
   const warnings: string[] = [];
 
   switch (workflow.type) {
@@ -63,6 +66,14 @@ export async function executeWorkflow(
       } catch (err) {
         console.error('Recipient directory update failed:', err);
         warnings.push('Package saved, but the recipient directory could not be updated. Do not submit the package again.');
+      }
+      try {
+        const { data, error } = await supabase.from('packages')
+          .select('internal_tracking_number').eq('id', recordId).single();
+        if (error || !data?.internal_tracking_number) throw new Error('Tracking unavailable');
+        internalTrackingNumber = data.internal_tracking_number;
+      } catch {
+        warnings.push('Package saved, but internal tracking could not be retrieved. Check the package log; do not resubmit.');
       }
       break;
     }
@@ -111,5 +122,6 @@ export async function executeWorkflow(
     formKey,
     workflowType: workflow.type,
     warnings,
+    internalTrackingNumber,
   };
 }

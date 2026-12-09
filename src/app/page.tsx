@@ -155,54 +155,25 @@ const isDevelopment =
         )}
         {loading && forms.length === 0 && !error && <p>Loading forms...</p>}
 
-{view === 'intake' && (
-  <div className="space-y-4">
-    {isDevelopment && (
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white p-3">
-        <div>
-          <p className="text-sm font-semibold">
-            Form Engine
-          </p>
-
-          <p className="text-xs text-slate-500">
-            {previewDynamicForm
-              ? 'Universal form preview'
-              : 'Original intake interface'}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() =>
-            setPreviewDynamicForm(previous => !previous)
-          }
-          className="rounded-lg bg-slate-800 px-3 py-2 text-sm font-medium text-white"
-        >
-          {previewDynamicForm
-            ? 'Use Original'
-            : 'Preview New Form'}
-        </button>
-      </div>
-    )}
-
-    {isDevelopment && previewDynamicForm ? (
-      <WorkflowForm
-        formKey="intake"
-        directory={directory}
-        onSaved={refreshAll}
-      />
-    ) : (
-      <IntakeTab
-        directory={directory}
-        onSaved={refreshAll}
-      />
-    )}
-  </div>
-)}
-
-        {view === 'security_guard' && <SecurityGuardTab directory={directory} onSaved={refreshAll} />}
-        {view === 'delivery' && <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />}
-        {view === 'external_pickup' && <ExternalPickupTab onSaved={refreshAll} />}
+        {order.includes(view) && (
+          <div className="space-y-4">
+            {isDevelopment && (
+              <button type="button" className="rounded-lg bg-slate-800 px-3 py-2 text-white" onClick={() => setPreviewDynamicForm(v => !v)}>
+                {previewDynamicForm ? 'Use Original' : 'Preview New Form'}
+              </button>
+            )}
+            {isDevelopment && previewDynamicForm ? (
+              <WorkflowForm key={view} formKey={view} directory={directory} onSaved={refreshAll} />
+            ) : (
+              <>
+                {view === 'intake' && <IntakeTab directory={directory} onSaved={refreshAll} />}
+                {view === 'delivery' && <DeliveryTab packages={packages} directory={directory} onSaved={refreshAll} />}
+                {view === 'security_guard' && <SecurityGuardTab directory={directory} onSaved={refreshAll} />}
+                {view === 'external_pickup' && <ExternalPickupTab onSaved={refreshAll} />}
+              </>
+            )}
+          </div>
+        )}
         {view === 'log' && (!loading || forms.length > 0 || activeView === 'log') && <PackageLogTable packages={packages} />}
         {view !== 'log' && !order.includes(view) && (
           <p className="rounded-lg bg-amber-50 p-4">This form is published, but its submission workflow is not supported yet.</p>

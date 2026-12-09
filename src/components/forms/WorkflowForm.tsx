@@ -28,9 +28,10 @@ export default function WorkflowForm({
   directory = [],
   onSaved,
 }: WorkflowFormProps) {
+  const [tracking, setTracking] = useState<string | undefined>();
   const [warnings, setWarnings] = useState<string[]>([]);
   const workflow = getWorkflow(formKey);
-  const previewOnly = !workflow.ready && process.env.NODE_ENV === 'development' && formKey === 'intake';
+  const previewOnly = !workflow.ready && process.env.NODE_ENV === 'development';
 
   async function handleSubmit(
     submission: DynamicSubmission
@@ -42,13 +43,15 @@ export default function WorkflowForm({
     }
 
     setWarnings([]);
+    setTracking(undefined);
     const result = await executeWorkflow(
       formKey,
       submission,
-      { ...options, ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) }
+      { ...options, ...(formKey === 'external_pickup' ? { packageIds: submission.packageIds ?? options.packageIds } : {}), ...(formKey === 'delivery' ? { recipientName: submission.recipientName ?? options.recipientName } : {}), ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) }
     );
 
     setWarnings(result.warnings ?? []);
+    setTracking(result.internalTrackingNumber);
 
     // The database submission has succeeded.
     // A refresh failure must not cause resubmission.
@@ -82,6 +85,7 @@ export default function WorkflowForm({
         </div>
       )}
 
+      {tracking && <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-4 text-green-800">Last saved package — Internal tracking: <strong>{tracking}</strong></div>}
       {warnings.length > 0 && (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
           {warnings.map(warning => <p key={warning}>{warning}</p>)}

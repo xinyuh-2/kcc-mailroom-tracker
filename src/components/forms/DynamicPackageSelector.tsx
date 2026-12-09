@@ -99,6 +99,7 @@ export default function DynamicPackageSelector({
             photo_url
           `)
           .eq('status', 'Pending')
+          .is('deleted_at', null)
           .is('delivery_id', null)
           .is('external_pickup_id', null)
           .order('received_at', {
