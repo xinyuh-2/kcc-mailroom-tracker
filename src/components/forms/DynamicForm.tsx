@@ -45,6 +45,7 @@ export interface DynamicFormProps {
   includeSystemFields?: boolean;
   directory?: DirectoryEntry[];
   previewOnly?: boolean;
+  engine?: 'legacy' | 'universal';
 }
 
 // --------------------------------------------------
@@ -90,6 +91,7 @@ function ConfiguredForm({
   includeSystemFields = false,
   directory = [],
   previewOnly = false,
+  engine = 'legacy',
 }: DynamicFormProps & {
   configuration: FormConfiguration;
 }) {
@@ -393,6 +395,7 @@ function ConfiguredForm({
           }
           {...props}
           formKey={configuration.form_key}
+          engine={engine}
           getSubmissionId={form.getSubmissionId}
           onBusyChange={busy =>
             setMediaBusy(

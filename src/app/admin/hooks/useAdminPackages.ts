@@ -1,5 +1,6 @@
 'use client';
 
+import { resolveMediaReference } from '@/lib/universalMedia';
 import {
   useEffect,
   useMemo,
@@ -446,10 +447,8 @@ export function useAdminPackages(unlocked: boolean) {
         .select('signature_url').eq('id', pkg.external_pickup_id).maybeSingle();
       if (error) alert('Could not load pickup signature: ' + error.message);
       else if (data?.signature_url) {
-        const signed = await supabase.storage.from('external-pickup-signatures')
-          .createSignedUrl(data.signature_url, 60);
-        if (signed.error) alert('Could not open pickup signature: ' + signed.error.message);
-        else resolvedSig = signed.data?.signedUrl || null;
+        try { resolvedSig = await resolveMediaReference(data.signature_url, 'external-pickup-signatures'); }
+        catch { alert('Could not open pickup signature.'); }
       }
     } else {
       resolvedSig = (await resolveSignatureSource(rawSig)) || null;

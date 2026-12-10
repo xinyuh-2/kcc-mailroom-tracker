@@ -1,5 +1,5 @@
 
-import { supabase } from '@/lib/supabase';
+import { resolveMediaReference } from '@/lib/universalMedia';
 
 export function normalizeList(val: unknown): string[] {
   if (Array.isArray(val)) {
@@ -108,65 +108,15 @@ export function escapeHtml(val: unknown): string {
     .replace(/"/g, '&quot;');
 }
 
-export async function resolveSignedUrl(
-  urlOrPath: string
-): Promise<string> {
-  if (!urlOrPath) return '';
-
-  if (
-    urlOrPath.startsWith('data:') ||
-    urlOrPath.startsWith('blob:')
-  ) {
-    return urlOrPath;
-  }
-
-  const marker = '/package-photos/';
-  const idx = urlOrPath.indexOf(marker);
-
-  const objectPath =
-    idx !== -1
-      ? decodeURIComponent(
-          urlOrPath.slice(idx + marker.length).split('?')[0]
-        )
-      : !urlOrPath.startsWith('http')
-        ? urlOrPath
-        : null;
-
-  if (!objectPath) return urlOrPath;
-
-  const { data } = await supabase.storage
-    .from('package-photos')
-    .createSignedUrl(objectPath, 300);
-
-  return data?.signedUrl || urlOrPath;
+export async function resolveSignedUrl(raw: string): Promise<string> {
+  if (!raw) return '';
+  return resolveMediaReference(raw, 'package-photos');
 }
 
-export async function resolveSignatureSource(
-  rawSig: string
-): Promise<string> {
-  if (!rawSig || !rawSig.trim()) return '';
-
-  const trimmed = rawSig.trim();
-
-  if (
-    trimmed.startsWith('data:image/') ||
-    trimmed.startsWith('blob:')
-  ) {
-    return trimmed;
-  }
-
-  if (
-    trimmed.startsWith('http') ||
-    trimmed.includes('/package-photos/') ||
-    !trimmed.includes(' ')
-  ) {
-    const signed = await resolveSignedUrl(trimmed);
-
-    return signed.startsWith('http') ||
-      signed.startsWith('data:image/')
-      ? signed
-      : `data:image/png;base64,${trimmed}`;
-  }
-
-  return `data:image/png;base64,${trimmed}`;
+export async function resolveSignatureSource(raw: string): Promise<string> {
+  const value = raw.trim();
+  if (!value) return '';
+  // Historical bare PNG base64, not a storage path.
+  if (/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value)) return `data:image/png;base64,${value}`;
+  return resolveMediaReference(value, 'package-photos');
 }

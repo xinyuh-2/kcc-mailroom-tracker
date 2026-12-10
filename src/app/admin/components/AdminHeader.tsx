@@ -178,14 +178,14 @@ export default function AdminHeader({
         {/* Form Configuration */}
         <button
           type="button"
-          onClick={() => setActiveView('form-config')}
+          onClick={() => window.location.assign('/studio-preview')}
           className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
             activeView === 'form-config'
               ? 'bg-slate-700 text-white'
               : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
           }`}
         >
-          Form Configuration
+          Form Studio
         </button>
 
         <button type="button" onClick={() => setActiveView('data-retention')}

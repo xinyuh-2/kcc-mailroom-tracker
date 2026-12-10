@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import DynamicRecordViewer from '@/components/records/DynamicRecordViewer';
 import { createWorker } from 'tesseract.js';
-import { supabase } from '@/lib/supabase';
+import { resolveMediaReference } from '@/lib/universalMedia';
+import { useEffect } from 'react';
 import { PackageItem } from '@/types/mailroom';
 import { formatDateTime } from '@/lib/media';
 
@@ -23,33 +24,28 @@ function extractTrackingNumberFromText(rawText: string): string | null {
   return best ? best.replace(/[^A-Z0-9]/gi, '').toUpperCase() : null;
 }
 
-async function resolveAccessiblePhotoUrl(urlOrPath: string): Promise<string> {
-  if (urlOrPath.startsWith('blob:') || urlOrPath.startsWith('data:')) {
-    return urlOrPath;
-  }
+async function resolveAccessiblePhotoUrl(raw: string): Promise<string> {
+  return resolveMediaReference(raw, 'package-photos');
+}
 
-  const bucketMarker = '/package-photos/';
-  const markerIndex = urlOrPath.indexOf(bucketMarker);
-  const objectPath =
-    markerIndex !== -1
-      ? decodeURIComponent(urlOrPath.slice(markerIndex + bucketMarker.length).split('?')[0])
-      : !urlOrPath.startsWith('http')
-        ? urlOrPath
-        : null;
+function ResolvedImage({ raw, alt, className }: { raw: string; alt: string; className: string }) {
+  const [url, setUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setUrl(''); setFailed(false);
+    resolveAccessiblePhotoUrl(raw).then(value => { if (active) setUrl(value); }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [raw]);
+  return url ? <img src={url} alt={alt} className={className} /> : <span className="text-xs text-gray-500">{failed ? 'Media unavailable' : 'Loading media…'}</span>;
+}
 
-  if (!objectPath) {
-    return urlOrPath;
-  }
-
-  const { data, error } = await supabase.storage
-    .from('package-photos')
-    .createSignedUrl(objectPath, 60);
-
-  if (error || !data?.signedUrl) {
-    throw new Error(error?.message || 'Could not create signed URL');
-  }
-
-  return data.signedUrl;
+async function openPhoto(raw: string) {
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) { alert('Allow popups to view the photo.'); return; }
+  tab.opener = null;
+  try { tab.location.href = await resolveAccessiblePhotoUrl(raw); }
+  catch { tab.close(); alert('Photo unavailable.'); }
 }
 
 async function readTrackingNumberFromImageUrl(imageUrl: string): Promise<string | null> {
@@ -143,7 +139,7 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
       return trimmed;
     }
 
-    return `data:image/png;base64,${trimmed}`;
+    return /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(trimmed) ? `data:image/png;base64,${trimmed}` : trimmed;
   }
 
   function getIntakePhotoUrls(pkg: PackageItem): string[] {
@@ -338,8 +334,8 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
                         }
                         className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-blue-800 font-bold border border-slate-300"
                       >
-                        <img
-                          src={signatureUrl}
+                        <ResolvedImage
+                          raw={signatureUrl}
                           alt={`Signature for ${pickedUpBy || p.recipient_name}`}
                           className="h-6 w-14 object-contain bg-white rounded border border-slate-200 px-0.5"
                         />
@@ -409,13 +405,13 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
                   key={`${url}-${index}`}
                   className="bg-slate-50 border-2 border-slate-200 rounded-xl p-2.5 flex flex-col"
                 >
-                  <a href={url} target="_blank" rel="noreferrer" className="block">
-                    <img
-                      src={url}
+                  <button type="button" onClick={() => void openPhoto(url)} className="block">
+                    <ResolvedImage
+                      raw={url}
                       alt={`${selectedPhotos.title} ${index + 1}`}
                       className="w-full h-60 object-contain bg-white rounded-lg border border-slate-200"
                     />
-                  </a>
+                  </button>
                   <div className="mt-2 flex items-center justify-between gap-2 px-1">
                     <span className="text-sm font-bold text-gray-700">Photo {index + 1}</span>
                     <div className="flex items-center gap-3">
@@ -427,14 +423,13 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
                       >
                         {readingPhotoIndex === index ? 'Reading #...' : 'Read # from Photo'}
                       </button>
-                      <a
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => void openPhoto(url)}
                         className="text-sm font-bold text-blue-700 underline"
                       >
                         Open Full Size
-                      </a>
+                      </button>
                     </div>
                   </div>
                   {ocrResults[index] && (
@@ -484,8 +479,8 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
             </div>
 
             <div className="bg-slate-50 border-2 border-dashed border-slate-300 rounded-xl p-4 flex items-center justify-center min-h-48">
-              <img
-                src={selectedSignature.url}
+              <ResolvedImage
+                raw={selectedSignature.url}
                 alt={`Signature for ${selectedSignature.recipientName}`}
                 className="max-h-56 w-auto object-contain"
               />

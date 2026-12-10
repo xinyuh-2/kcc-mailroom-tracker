@@ -6,6 +6,8 @@ import { submitExternalPickup } from './externalPickup';
 import { submitSecurityGuard } from './securityGuard';
 import { submitCustomForm } from './custom';
 
+import { submitUniversalCandidate } from './universal';
+import { findTrackingMatches, isBlockingMatch } from './tracking';
 import { getWorkflow } from './registry';
 import type { WorkflowSubmission } from './types';
 
@@ -26,7 +28,8 @@ export interface WorkflowExecutionResult {
 export async function executeWorkflow(
   formKey: string,
   submission: WorkflowSubmission,
-  options: WorkflowExecutionOptions = {}
+  options: WorkflowExecutionOptions = {},
+  engine: 'legacy' | 'universal' = 'legacy'
 ): Promise<WorkflowExecutionResult> {
 
   const workflow = getWorkflow(formKey);
@@ -43,7 +46,19 @@ export async function executeWorkflow(
   let internalTrackingNumber: string | undefined;
   const warnings: string[] = [];
 
-  switch (workflow.type) {
+  if (engine === 'universal') {
+    if (workflow.type === 'custom') throw new Error('Custom record integration is not enabled yet.');
+    if (workflow.type === 'package_intake') {
+      const payload = buildIntakePayload(submission, options);
+      const matches = await findTrackingMatches(payload.p_tracking_number ?? '', payload.p_existing_package_id);
+      if (matches.some(match => isBlockingMatch(match, payload.p_carrier))) throw new Error('This pending package has already been logged.');
+      if (matches.length && !window.confirm('Review the existing tracking number. Is this a different package?')) throw new Error('Intake cancelled.');
+    }
+    const result = await submitUniversalCandidate(formKey, submission, options);
+    const parent = workflow.type === 'package_delivery' ? result.delivery_id : workflow.type === 'external_pickup' ? result.external_pickup_id : result.package_id;
+    if (typeof parent !== 'string' || !parent) throw new Error('Submission result uncertain. Check records before retrying.');
+    recordId = parent;
+  } else switch (workflow.type) {
 
     case 'package_intake': {
       recordId = await submitIntake(
@@ -53,28 +68,6 @@ export async function executeWorkflow(
             options.existingPackageId ?? null,
         }
       );
-      try {
-        const payload = buildIntakePayload(submission, options);
-        if (payload.p_recipient_name && payload.p_recipient_email) {
-          await saveIntakeRecipient({
-            name: payload.p_recipient_name,
-            email: payload.p_recipient_email,
-            building: payload.p_building,
-            room_number: payload.p_room_number,
-          });
-        }
-      } catch (err) {
-        console.warn('Recipient directory update failed:', err);
-        warnings.push('Package saved successfully, but the recipient directory could not be updated');
-      }
-      try {
-        const { data, error } = await supabase.from('packages')
-          .select('internal_tracking_number').eq('id', recordId).single();
-        if (error || !data?.internal_tracking_number) throw new Error('Tracking unavailable');
-        internalTrackingNumber = data.internal_tracking_number;
-      } catch {
-        warnings.push('Package saved, but internal tracking could not be retrieved. Check the package log; do not resubmit.');
-      }
       break;
     }
 
@@ -115,6 +108,31 @@ export async function executeWorkflow(
       throw new Error(
         'Unsupported workflow type.'
       );
+  }
+
+  if (workflow.type === 'package_intake') {
+      try {
+        const payload = buildIntakePayload(submission, options);
+        if (payload.p_recipient_name && payload.p_recipient_email) {
+          await saveIntakeRecipient({
+            name: payload.p_recipient_name,
+            email: payload.p_recipient_email,
+            building: payload.p_building,
+            room_number: payload.p_room_number,
+          });
+        }
+      } catch (err) {
+        console.warn('Recipient directory update failed:', err);
+        warnings.push('Package saved successfully, but the recipient directory could not be updated');
+      }
+      try {
+        const { data, error } = await supabase.from('packages')
+          .select('internal_tracking_number').eq('id', recordId).single();
+        if (error || !data?.internal_tracking_number) throw new Error('Tracking unavailable');
+        internalTrackingNumber = data.internal_tracking_number;
+      } catch {
+        warnings.push('Package saved, but internal tracking could not be retrieved. Check the package log; do not resubmit.');
+      }
   }
 
   return {

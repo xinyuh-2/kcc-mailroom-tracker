@@ -16,6 +16,7 @@ import { getWorkflow } from '@/components/forms/workflows/registry';
 interface WorkflowFormProps {
   formKey: string;
   directory?: DirectoryEntry[];
+  engine?: 'legacy' | 'universal';
   options?: WorkflowExecutionOptions;
   onSaved?: (
     result: WorkflowExecutionResult
@@ -26,6 +27,7 @@ export default function WorkflowForm({
   formKey,
   options = {},
   directory = [],
+  engine = 'legacy',
   onSaved,
 }: WorkflowFormProps) {
   const [tracking, setTracking] = useState<string | undefined>();
@@ -47,7 +49,8 @@ export default function WorkflowForm({
     const result = await executeWorkflow(
       formKey,
       submission,
-      { ...options, ...(formKey === 'external_pickup' ? { packageIds: submission.packageIds ?? options.packageIds } : {}), ...(formKey === 'delivery' ? { recipientName: submission.recipientName ?? options.recipientName } : {}), ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) }
+      { ...options, ...(formKey === 'external_pickup' ? { packageIds: submission.packageIds ?? options.packageIds } : {}), ...(formKey === 'delivery' ? { recipientName: submission.recipientName ?? options.recipientName } : {}), ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) },
+      engine
     );
 
     setWarnings(result.warnings ?? []);
@@ -98,6 +101,7 @@ export default function WorkflowForm({
         onSubmit={handleSubmit}
         disabled={!workflow.ready && !previewOnly}
         previewOnly={previewOnly}
+        engine={engine}
         directory={directory}
         submitLabel="Submit"
       />

@@ -1,5 +1,6 @@
 'use client';
 
+import DynamicRecordEditor from '@/components/records/DynamicRecordEditor';
 import DynamicRecordViewer from '@/components/records/DynamicRecordViewer';
 import type { FormEvent } from 'react';
 
@@ -271,7 +272,7 @@ export default function EditPackageModal({
           />
         </div>
 
-        <p className="text-xs text-gray-500">Additional submitted fields are read-only in this version.</p>
+        <DynamicRecordEditor key={editingPkg.id} packageId={editingPkg.id} deliveryId={editingPkg.delivery_id} externalPickupId={editingPkg.external_pickup_id}/>
         <DynamicRecordViewer packageId={editingPkg.id} deliveryId={editingPkg.delivery_id} externalPickupId={editingPkg.external_pickup_id}/>
         {/* Modal Actions */}
         <div className="flex justify-end gap-2 pt-2">

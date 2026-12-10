@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { resolveMediaReference } from '@/lib/universalMedia';
 
 import { loadRecordFields, groupRecordFields, mediaTypes, formatValue, type RecordLinks, type SavedField } from '@/lib/recordFields';
 export type { RecordLinks } from '@/lib/recordFields';
@@ -15,9 +15,8 @@ function SavedAttachment({ path, type, label }: {path: string; type: string; lab
     setUrl(''); setError(''); setLoading(true);
     async function load() {
       try {
-        const {data, error} = await supabase.storage.from('custom-form-media').createSignedUrl(path, 300);
-        if (error || !data?.signedUrl) throw new Error(error?.message || 'Attachment unavailable');
-        if (!cancelled) setUrl(data.signedUrl);
+        const resolved = await resolveMediaReference(path);
+        if (!cancelled) setUrl(resolved);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Attachment unavailable');
       } finally { if (!cancelled) setLoading(false); }

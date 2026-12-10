@@ -1,6 +1,7 @@
 
 'use client';
 
+import { resolveMediaReference } from '@/lib/universalMedia';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
@@ -59,13 +60,7 @@ export default function ExternalPickupRecords() {
     setError('');
 
     try {
-      const { data, error } = await supabase.storage
-        .from('external-pickup-signatures')
-        .createSignedUrl(path, 60);
-
-      if (error) throw error;
-
-      setSignature(data.signedUrl);
+      setSignature(await resolveMediaReference(path, 'external-pickup-signatures'));
     } catch (err) {
       setError(
         (err as { message?: string })?.message ||

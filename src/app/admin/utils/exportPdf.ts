@@ -1,3 +1,4 @@
+import { resolveMediaReference } from '@/lib/universalMedia';
 import { loadRecordFields, groupRecordFields, attachmentPaths, formatValue, mediaTypes, type SavedField } from '@/lib/recordFields';
 
 import type { AdminPackageRow } from '../types';
@@ -35,11 +36,8 @@ async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extrac
     .select('signature_url').eq('id', p.external_pickup_id).maybeSingle();
   if (error) throw new Error('Pickup signature lookup failed: ' + error.message);
   if (!data?.signature_url) return '';
-  const signed = await supabase.storage.from('external-pickup-signatures')
-    .createSignedUrl(data.signature_url, 300);
-  if (signed.error || !signed.data?.signedUrl) throw new Error('Pickup signature access failed');
-  // Embed the image rather than exporting an expiring private access URL.
-  const response = await fetch(signed.data.signedUrl);
+  const url = await resolveMediaReference(data.signature_url, 'external-pickup-signatures');
+  const response = await fetch(url);
   if (!response.ok) throw new Error('Pickup signature download failed');
   const blob = await response.blob();
   return await new Promise<string>((resolve, reject) => {
@@ -59,9 +57,8 @@ async function renderSavedField(field: SavedField): Promise<string> {
     const items = await Promise.all(paths.map(async (path, index) => {
       if (field.field_type === 'file') return `<div>Attachment ${index + 1}: ${escapeHtml(path.split('/').pop() || 'File')}</div>`;
       try {
-        const {data, error} = await supabase.storage.from('custom-form-media').createSignedUrl(path, 300);
-        if (error || !data?.signedUrl) throw new Error('Access denied');
-        const response = await fetch(data.signedUrl);
+        const resolved = await resolveMediaReference(path);
+        const response = await fetch(resolved);
         if (!response.ok) throw new Error('Download failed');
         const blob = await response.blob();
         if (!['image/png','image/jpeg','image/webp','image/gif'].includes(blob.type)) throw new Error('Unsupported image');

@@ -8,6 +8,7 @@ import type { DynamicFieldProps } from './DynamicField';
 export interface DynamicMediaFieldProps
   extends DynamicFieldProps {
   formKey?: string;
+  engine?: 'legacy' | 'universal';
   getSubmissionId: () => string;
   onBusyChange?: (busy: boolean) => void;
 }
@@ -19,6 +20,7 @@ export default function DynamicMediaField({
   error,
   disabled = false,
   formKey = '',
+  engine = 'legacy',
   getSubmissionId,
   onBusyChange,
 }: DynamicMediaFieldProps) {
@@ -131,6 +133,7 @@ export default function DynamicMediaField({
         const result = await uploadWorkflowMedia(
           file,
           {
+            engine,
             formKey,
             fieldKey: field.field_key,
             fieldType: field.field_type,

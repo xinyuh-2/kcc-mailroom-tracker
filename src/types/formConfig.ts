@@ -103,6 +103,7 @@ export interface FormConfiguration {
 // Manager-side database types
 
 export interface FormConfigurationRow {
+  archived_at?: string | null;
   id: string;
   display_order: number;
   form_key: FormKey;

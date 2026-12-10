@@ -6,7 +6,8 @@ export type MediaStorageMode =
   | 'external-signature'
   | 'custom-media';
 
-interface MediaContext {
+export interface MediaContext {
+  engine?: 'legacy' | 'universal';
   formKey: string;
   fieldKey: string;
   fieldType: string;
@@ -17,7 +18,7 @@ interface MediaContext {
 export function resolveMediaMode(
   context: MediaContext
 ): MediaStorageMode {
-  if (!context.isSystem) {
+  if (context.engine === 'universal' || !context.isSystem) {
     return 'custom-media';
   }
 
@@ -26,28 +27,28 @@ export function resolveMediaMode(
   if (
     (formKey === 'intake' ||
       formKey === 'security_guard') &&
-    fieldKey === 'intake_photos'
+    fieldKey === 'intake_photos' && context.fieldType === 'photo'
   ) {
     return 'package-photo';
   }
 
   if (
     formKey === 'delivery' &&
-    fieldKey === 'delivery_photos'
+    fieldKey === 'delivery_photos' && context.fieldType === 'photo'
   ) {
     return 'package-photo';
   }
 
   if (
     formKey === 'delivery' &&
-    fieldKey === 'signature'
+    fieldKey === 'signature' && context.fieldType === 'signature'
   ) {
     return 'delivery-signature';
   }
 
   if (
     formKey === 'external_pickup' &&
-    fieldKey === 'signature'
+    fieldKey === 'signature' && context.fieldType === 'signature'
   ) {
     return 'external-signature';
   }
@@ -193,6 +194,7 @@ export async function uploadWorkflowMedia(
     throw new Error('Invalid media field key.');
   }
 
+  if (context.fieldType === 'signature' && file.size > 2097152) throw new Error('Signature exceeds 2 MB.');
   const extension = fileExtension(file);
   const mode = resolveMediaMode(context);
 
@@ -244,13 +246,14 @@ export async function uploadWorkflowMedia(
   const { data, error: authError } =
     await supabase.auth.getUser();
 
-  if (authError || !data.user) {
+  if (mode === 'external-signature' && (authError || !data.user)) {
     throw new Error(
       'Sign in before uploading attachments.'
     );
   }
 
-  const userId = data.user.id;
+  if (authError && authError.name !== 'AuthSessionMissingError') throw new Error(authError.message);
+  const userId = data.user?.id ?? 'anonymous';
 
   // External pickup signatures retain their
   // existing storage path format.

@@ -11,6 +11,7 @@ interface UniversalFormProps {
   onSubmit: (submission: DynamicSubmission) => Promise<void>;
   disabled?: boolean;
   previewOnly?: boolean;
+  engine?: 'legacy' | 'universal';
   directory?: DirectoryEntry[];
   submitLabel?: string;
 }
@@ -20,6 +21,7 @@ export default function UniversalForm({
   onSubmit,
   disabled = false,
   previewOnly = false,
+  engine = 'legacy',
   directory = [],
   submitLabel = 'Submit',
 }: UniversalFormProps) {
@@ -81,6 +83,7 @@ export default function UniversalForm({
         onSubmit={onSubmit}
         disabled={disabled}
         previewOnly={previewOnly}
+        engine={engine}
         directory={directory}
         submitLabel={submitLabel}
       />

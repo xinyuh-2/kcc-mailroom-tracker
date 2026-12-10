@@ -225,7 +225,7 @@ async function handleSignOut() {
 
         {/* Package Intake Tab */}
         {activeView === 'intake' && (
-          <WorkflowForm key="intake" formKey="intake" directory={admin.directory} onSaved={admin.loadAllData} />
+          <WorkflowForm engine={process.env.NEXT_PUBLIC_UNIVERSAL_MANAGER_TEST === 'true' ? 'universal' : 'legacy'} key="intake" formKey="intake" directory={admin.directory} onSaved={admin.loadAllData} />
         )}
 
         {activeView === 'form-config' && (
@@ -234,7 +234,7 @@ async function handleSignOut() {
 
         {/* Package Delivery Tab */}
         {activeView === 'delivery' && (
-          <WorkflowForm key="delivery" formKey="delivery" directory={admin.directory} onSaved={admin.loadAllData} />
+          <WorkflowForm engine={process.env.NEXT_PUBLIC_UNIVERSAL_MANAGER_TEST === 'true' ? 'universal' : 'legacy'} key="delivery" formKey="delivery" directory={admin.directory} onSaved={admin.loadAllData} />
         )}
 {/* External Package Pickup Tab */}
 {activeView === 'external-pickup' && (
@@ -269,7 +269,7 @@ async function handleSignOut() {
     </div>
 
     {externalPickupView === 'form' && (
-      <WorkflowForm key="external_pickup" formKey="external_pickup" directory={admin.directory} onSaved={admin.loadAllData} />
+      <WorkflowForm engine={process.env.NEXT_PUBLIC_UNIVERSAL_MANAGER_TEST === 'true' ? 'universal' : 'legacy'} key="external_pickup" formKey="external_pickup" directory={admin.directory} onSaved={admin.loadAllData} />
     )}
 
     {externalPickupView === 'records' && (
@@ -291,7 +291,7 @@ async function handleSignOut() {
 
         {/* Security Guard Intake Tab */}
         {activeView === 'guard-intake' && (
-          <WorkflowForm key="security_guard" formKey="security_guard" directory={admin.directory} onSaved={admin.loadAllData} />
+          <WorkflowForm engine={process.env.NEXT_PUBLIC_UNIVERSAL_MANAGER_TEST === 'true' ? 'universal' : 'legacy'} key="security_guard" formKey="security_guard" directory={admin.directory} onSaved={admin.loadAllData} />
         )}
 
         {/* Unattended Mail Review Tab */}

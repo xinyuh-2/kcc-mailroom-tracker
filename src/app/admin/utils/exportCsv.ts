@@ -1,3 +1,5 @@
+import { loadRecordFields, formatValue, type SavedField } from '@/lib/recordFields';
+import { resolveMediaReference } from '@/lib/universalMedia';
 import type { AdminPackageRow } from '../types';
 import { supabase } from '@/lib/supabase';
 
@@ -35,11 +37,8 @@ async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extrac
     .select('signature_url').eq('id', p.external_pickup_id).maybeSingle();
   if (error) throw new Error('Pickup signature lookup failed: ' + error.message);
   if (!data?.signature_url) return '';
-  const signed = await supabase.storage.from('external-pickup-signatures')
-    .createSignedUrl(data.signature_url, 300);
-  if (signed.error || !signed.data?.signedUrl) throw new Error('Pickup signature access failed');
-  // Embed the image rather than exporting an expiring private access URL.
-  const response = await fetch(signed.data.signedUrl);
+  const url = await resolveMediaReference(data.signature_url, 'external-pickup-signatures');
+  const response = await fetch(url);
   if (!response.ok) throw new Error('Pickup signature download failed');
   const blob = await response.blob();
   return await new Promise<string>((resolve, reject) => {
@@ -110,6 +109,16 @@ export async function exportToCsv(
   }[] = [];
 
   try {
+  const savedByPackage = new Map<string, SavedField[]>();
+  const dynamicHeaders = new Set<string>();
+  const columnKey = (f: SavedField) => `${f.form_key} / v${f.configuration_version} / ${f.section_name} / ${f.field_label} [${f.field_key}]`;
+  for (const p of rows) {
+    const fields = await loadRecordFields({packageId: p.id, deliveryId: p.delivery_id, externalPickupId: p.external_pickup_id});
+    savedByPackage.set(p.id, fields);
+    for (const f of fields) dynamicHeaders.add(columnKey(f));
+  }
+  const dynamicColumns = [...dynamicHeaders];
+  headers.push(...dynamicColumns);
   const enrichedRows = await Promise.all(
     rows.map(async (p) => {
       const rec = p as AdminPackageRow &
@@ -265,6 +274,8 @@ export async function exportToCsv(
           resolvedArrival.join(' | '),
           resolvedDelivery.join(' | '),
           resolvedSig,
+          ...dynamicColumns.map(column => (savedByPackage.get(p.id) ?? [])
+            .filter(f => columnKey(f) === column).map(f => formatValue(f.field_value)).join(' | ')),
         ]
           .map(escapeCsv)
           .join(',')

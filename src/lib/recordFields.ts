@@ -38,6 +38,41 @@ export async function loadRecordFields({packageId, deliveryId, externalPickupId}
             if (!data || data.length < 200) break;
           }
         }
+  // Universal snapshots are authoritative for matching custom fields.
+  // Keep legacy-only fields and records intact.
+  for (const link of links) {
+    for (let offset = 0; ; offset += 100) {
+      const { data, error } = await supabase.from('universal_submission_records')
+        .select('id,form_key,configuration_version,configuration_snapshot,field_values')
+        .eq(link.column, link.id).order('submitted_at').order('id').range(offset, offset + 99);
+      if (error) throw new Error(error.message);
+      for (const record of data ?? []) {
+        const snapshot = record.configuration_snapshot;
+        const values = record.field_values;
+        if (!Array.isArray(snapshot?.sections) || !values || typeof values !== 'object') continue;
+        for (const section of snapshot.sections) {
+          if (!Array.isArray(section.fields)) continue;
+          for (const field of section.fields) {
+            if (!Object.prototype.hasOwnProperty.call(values, field.field_key)) continue;
+            if (['instructions', 'divider'].includes(field.field_type)) continue;
+            // Avoid repeating fields already present in legacy operational columns.
+            // Include all custom fields and system fields without a legacy mapping.
+            if (field.is_system && !['photo', 'signature', 'file'].includes(field.field_type)) continue;
+            const saved: SavedField = {
+              id: `${record.id}:${field.field_key}`, form_key: record.form_key,
+              configuration_version: record.configuration_version,
+              section_name: section.section_name, section_key: section.section_key,
+              field_key: field.field_key, field_label: field.field_label,
+              field_type: field.field_type, field_value: values[field.field_key],
+            };
+            const duplicate = rows.findIndex(r => r.form_key === saved.form_key && r.configuration_version === saved.configuration_version && r.field_key === saved.field_key && JSON.stringify(r.field_value) === JSON.stringify(saved.field_value));
+            if (duplicate < 0) rows.push(saved);
+          }
+        }
+      }
+      if (!data || data.length < 100) break;
+    }
+  }
   return rows;
 }
 export function groupRecordFields(fields: SavedField[]) {
