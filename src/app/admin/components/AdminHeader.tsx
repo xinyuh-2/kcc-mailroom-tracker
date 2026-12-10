@@ -64,6 +64,7 @@ export default function AdminHeader({
 
       <div className="flex flex-wrap gap-2">
 
+        <button type="button" onClick={() => setActiveView('custom-records')} className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView === 'custom-records' ? 'bg-blue-700 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>Custom Form Records</button>
         {/* All Records */}
         <button
           type="button"

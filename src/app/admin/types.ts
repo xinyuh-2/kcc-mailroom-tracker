@@ -1,6 +1,7 @@
 import type { PackageItem } from '@/types/mailroom';
 
 export type AdminView =
+  | 'custom-records'
   | 'records'
   | 'intake'
   | 'delivery'

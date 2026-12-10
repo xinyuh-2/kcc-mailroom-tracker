@@ -9,6 +9,7 @@ import SecurityGuardManager from '@/components/SecurityGuardManager';
 import StaffManager from '@/components/StaffManager';
 
 // Admin components
+import CustomRecords from '@/components/records/CustomRecords';
 import AdminLogin from './components/AdminLogin';
 import AdminHeader from './components/AdminHeader';
 import RecordsTab from './components/RecordsTab';
@@ -220,6 +221,8 @@ async function handleSignOut() {
           filteredPackages={admin.filteredPackages}
         />
 
+
+        {activeView === 'custom-records' && <CustomRecords />}
 
         {activeView === 'data-retention' && <DataRetentionTab />}
 

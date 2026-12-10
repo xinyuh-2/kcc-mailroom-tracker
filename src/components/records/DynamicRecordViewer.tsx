@@ -5,7 +5,7 @@ import { resolveMediaReference } from '@/lib/universalMedia';
 
 import { loadRecordFields, groupRecordFields, mediaTypes, formatValue, type RecordLinks, type SavedField } from '@/lib/recordFields';
 export type { RecordLinks } from '@/lib/recordFields';
-function SavedAttachment({ path, type, label }: {path: string; type: string; label: string}) {
+export function SavedAttachment({ path, type, label }: {path: string; type: string; label: string}) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
