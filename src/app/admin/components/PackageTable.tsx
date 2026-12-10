@@ -1,8 +1,8 @@
 'use client';
-import {useEffect,useState,Fragment} from 'react';
+import {useEffect,useState,Fragment,useRef} from 'react';
 import {ColumnEditor,defaults,loadColumns,type Column} from '@/components/records/RecordColumns';
-import {PDFDocument} from 'pdf-lib';
-import {appendMedia,type ExportMedia} from '@/lib/mediaExport';
+import {PDFDocument,StandardFonts} from 'pdf-lib';
+import {appendMedia,bounded,type ExportMedia} from '@/lib/mediaExport';
 import {loadRecordFields} from '@/lib/recordFields';
 import {supabase} from '@/lib/supabase';
 import {loadWorkspaceBindings,projectRecord,type DataField} from '@/lib/workspaceBindings';
@@ -114,23 +114,34 @@ export default function PackageTable({
   function packageValue(pkg:AdminPackageRow,key:string):unknown {switch(key){case 'recipient_name':return pkg.recipient_name;case 'tracking_number':return pkg.tracking_number;case 'building':return pkg.building;case 'room_number':return pkg.room_number;case 'processed_by':return pkg.received_by;case 'signature':return pkg.signature_url;case 'package_photos':return pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url;default:return null;}}
   function renderValue(key:string,value:unknown){const field=dictionary.find(d=>d.field_key===key);if(field?.value_kind==='media'){const paths=attachmentPaths(value);return paths.length?paths.map((path,i)=><SavedAttachment key={i} path={path} type={key==='signature'?'signature':key==='package_photos'?'photo':'file'} label={field.label}/>):'—';}return formatValue(value);}
   const [mediaExporting,setMediaExporting]=useState(false);
+  const exportController=useRef<AbortController|null>(null);
+  const [exportProgress,setExportProgress]=useState('');
   async function exportMediaPdf(){
     if(mediaExporting||!layoutReady||customLoading||customError||layoutError)return;
-    setMediaExporting(true);
+    const controller=new AbortController(); exportController.current=controller; const signal=controller.signal;
+    setMediaExporting(true); setExportProgress('Checking access…');
     try{
-      const auth=await supabase.rpc('is_manager');if(auth.error||auth.data!==true)throw new Error('Manager access required');
+      const auth=await bounded(supabase.rpc('is_manager'),signal);if(auth.error||auth.data!==true)throw new Error('Manager access required');
       const doc=await PDFDocument.create();
+      const font=await doc.embedFont(StandardFonts.Helvetica); const failures:string[]=[];
+      const safe=(v:string)=>v.replace(/[^\x20-\x7e]/g,'?');
+      function details(title:string, entries:[string,unknown][]){let page=doc.addPage([612,792]);let y=750;const line=(v:string)=>{if(y<45){page=doc.addPage([612,792]);y=750;}page.drawText(safe(v),{x:36,y,size:10,font});y-=15;};line(title.slice(0,95));for(const [label,value] of entries){const text=safe(label+': '+formatValue(value));for(let i=0;i<text.length;i+=85)line(text.slice(i,i+85));} }
+      let completed=0;const total=shownPackages.length+visibleCustom.length;
       for(const pkg of shownPackages){
+        if(signal.aborted)throw new Error('Cancelled');setExportProgress(`Record ${completed+1} of ${total}`);
         const items:ExportMedia[]=[{label:'Intake photos',value:pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url,bucket:'package-photos'},{label:'Delivery photos',value:pkg.delivery_photo_urls?.length?pkg.delivery_photo_urls:pkg.delivery_photo_url,bucket:'package-photos'},{label:'Intake signature',value:pkg.intake_signature_url,bucket:'package-photos'}];
-        if(pkg.external_pickup_id){const {data,error}=await supabase.from('external_pickups').select('signature_url').eq('id',pkg.external_pickup_id).maybeSingle();if(error)throw error;items.push({label:'Pickup signature',value:data?.signature_url,bucket:'external-pickup-signatures'});}else items.push({label:'Delivery signature',value:pkg.signature_url,bucket:'package-photos'});
-        const saved=await loadRecordFields({packageId:pkg.id,deliveryId:pkg.delivery_id,externalPickupId:pkg.external_pickup_id});
+        if(pkg.external_pickup_id){const {data,error}=await bounded(supabase.from('external_pickups').select('signature_url').eq('id',pkg.external_pickup_id).maybeSingle(),signal);if(error)throw error;items.push({label:'Pickup signature',value:data?.signature_url,bucket:'external-pickup-signatures'});}else items.push({label:'Delivery signature',value:pkg.signature_url,bucket:'package-photos'});
+        const saved=await bounded(loadRecordFields({packageId:pkg.id,deliveryId:pkg.delivery_id,externalPickupId:pkg.external_pickup_id}),signal);
         for(const f of saved)if(mediaTypes.has(f.field_type))items.push({label:f.field_label,value:f.field_value});
-        await appendMedia(doc,`Package ${pkg.internal_tracking_number||pkg.tracking_number} | ${pkg.recipient_name}`,items);
+        details(`Package ${pkg.internal_tracking_number||pkg.tracking_number}`, [['Addressee',pkg.recipient_name],['Tracking',pkg.tracking_number],['Building',pkg.building],['Room',pkg.room_number],...saved.filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,f.field_value] as [string,unknown])]);
+        await appendMedia(doc,`Package ${pkg.internal_tracking_number||pkg.tracking_number} | ${pkg.recipient_name}`,items,signal,failures);completed++;
       }
-      for(const {row} of visibleCustom)await appendMedia(doc,`${row.configuration_snapshot?.form_name??row.form_key} | ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})));
+      for(const {row} of visibleCustom){if(signal.aborted)throw new Error('Cancelled');setExportProgress(`Record ${completed+1} of ${total}`);details(row.configuration_snapshot?.form_name??row.form_key,fields(row).filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,row.field_values[f.field_key]]));await appendMedia(doc,`${row.configuration_snapshot?.form_name??row.form_key} | ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})),signal,failures);completed++;}
+      if(failures.length)details('Attachment failures',failures.map((f,i)=>[String(i+1),f]));
+      if(signal.aborted)throw new Error('Cancelled');setExportProgress('Generating PDF…');
       if(!doc.getPageCount()){alert('No attachments in filtered records.');return;}
-      const bytes=await doc.save();const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:'application/pdf'}));const a=document.createElement('a');a.href=url;a.download='unified-record-attachments.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
-    }catch(e){alert('Media export failed: '+(e instanceof Error?e.message:JSON.stringify(e)));}finally{setMediaExporting(false);}
+      const bytes=await doc.save();if(signal.aborted)return;const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:'application/pdf'}));const a=document.createElement('a');a.href=url;a.download='unified-record-report.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }catch(e){if(!signal.aborted)alert('Media export failed: '+(e instanceof Error?e.message:JSON.stringify(e)));}finally{exportController.current=null;setMediaExporting(false);setExportProgress('');}
   }
   // Export the rendered data columns, in the same order as the visible table.
   function exportVisible(kind: 'csv' | 'pdf') {
@@ -186,7 +197,7 @@ export default function PackageTable({
       {customFilter&&<div className="flex flex-wrap items-center gap-3 py-3"><label>Data source <select className="border rounded p-2" value={source} onChange={e=>{setSource(e.target.value);setDetail('');}}><option value="all">All sources</option><option value="packages">Packages</option>{[...new Map(customRows.map(({row})=>[row.form_key,row.configuration_snapshot?.form_name??row.form_key])).entries()].map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label><button className="underline" onClick={()=>setRevision(v=>v+1)}>Refresh custom records</button><span>{shownPackages.length} packages · {visibleCustom.length} custom submissions</span>{customLoading&&<span>Loading custom records…</span>}{customError&&<span role="alert" className="text-red-700">{customError}</span>}</div>}
       {customFilter&&layoutReady&&<ColumnEditor columns={columns} dictionary={dictionary} onPublish={setColumns}/>}
       {layoutError&&<p role="alert">Column configuration unavailable: {layoutError}</p>}
-      {customFilter && <div className="flex gap-2 py-2"><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('csv')}>Export unified CSV</button><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('pdf')}>Print / Save unified PDF</button><button type="button" className="border rounded p-2" disabled={mediaExporting||!layoutReady||customLoading||!!customError||!!layoutError} onClick={()=>void exportMediaPdf()}>{mediaExporting?"Preparing attachments…":"Export media PDF"}</button></div>}
+      {customFilter && <div className="flex gap-2 py-2"><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('csv')}>Export unified CSV</button><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('pdf')}>Print / Save unified PDF</button><button type="button" className="border rounded p-2" disabled={mediaExporting||!layoutReady||customLoading||!!customError||!!layoutError} onClick={()=>void exportMediaPdf()}>{mediaExporting?exportProgress:"Export detailed PDF"}</button>{mediaExporting&&<button type="button" onClick={()=>exportController.current?.abort()}>Cancel export</button>}</div>}
       <table id={customFilter ? 'manager-unified-records' : undefined} className="w-full text-left border-collapse text-sm">
 
         {/* Table Header */}

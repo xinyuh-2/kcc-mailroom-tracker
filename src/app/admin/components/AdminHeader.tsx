@@ -1,5 +1,7 @@
 'use client';
 
+import { useEffect, useState } from 'react';
+import { defaultNavigation, loadNavigation } from '@/lib/workspaceNavigation';
 import type { AdminView, AdminPackageRow } from '../types';
 import { exportToCsv } from '../utils/exportCsv';
 import { exportToPdf } from '../utils/exportPdf';
@@ -17,6 +19,8 @@ export default function AdminHeader({
   packages,
   filteredPackages,
 }: AdminHeaderProps) {
+  const [navigation,setNavigation] = useState(defaultNavigation);
+  useEffect(() => { let alive=true; void loadNavigation().then(r=>{if(alive)setNavigation(r.items)}).catch(()=>{}); return ()=>{alive=false}; }, []);
   const pendingCount = packages.filter(
     (p) => p.status === 'Pending'
   ).length;
@@ -64,118 +68,10 @@ export default function AdminHeader({
 
       <div className="flex flex-wrap gap-2">
 
-        <button type="button" onClick={() => setActiveView('custom-records')} className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView === 'custom-records' ? 'bg-blue-700 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>Custom Form Records</button>
-        {/* All Records */}
-        <button
-          type="button"
-          onClick={() => setActiveView('records')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'records'
-              ? 'bg-blue-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          All Records &amp; Edit
-        </button>
-
-        {/* Package Intake */}
-        <button
-          type="button"
-          onClick={() => setActiveView('intake')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'intake'
-              ? 'bg-blue-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          + Add / Intake Tab
-        </button>
-
-        {/* Package Delivery */}
-        <button
-          type="button"
-          onClick={() => setActiveView('delivery')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'delivery'
-              ? 'bg-blue-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          Delivery / Release Tab
-        </button>
-        {/* External Package Pickup */}
-<button
-  type="button"
-  onClick={() => setActiveView('external-pickup')}
-  className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-    activeView === 'external-pickup'
-      ? 'bg-blue-700 text-white'
-      : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-  }`}
->
-  External Pickup
-</button>
-
-        {/* Mailroom Staff Management */}
-        <button
-          type="button"
-          onClick={() => setActiveView('staff')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'staff'
-              ? 'bg-violet-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          Staff Management
-        </button>
-
-        {/* Security Guard Management */}
-        <button
-          type="button"
-          onClick={() => setActiveView('guards')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'guards'
-              ? 'bg-rose-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          Security Guards
-        </button>
-
-        {/* Security Guard Intake */}
-        <button
-          type="button"
-          onClick={() => setActiveView('guard-intake')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'guard-intake'
-              ? 'bg-teal-700 text-white'
-              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          Security Guard Intake
-        </button>
-
-        {/* Unattended Mail Review */}
-        <button
-          type="button"
-          onClick={() => setActiveView('unattended')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg font-bold text-sm ${
-            activeView === 'unattended'
-              ? 'bg-amber-700 text-white'
-              : awaitingReviewCount > 0
-                ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-          }`}
-        >
-          Unattended Mail
-
-          {awaitingReviewCount > 0 && (
-            <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-extrabold text-white">
-              {awaitingReviewCount}
-            </span>
-          )}
-        </button>
-
+        {navigation.filter(item=>item.visible).map(item=>(
+          <button key={item.key} type="button" onClick={()=>setActiveView(item.key)} className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView===item.key?'bg-blue-700 text-white':'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>{item.label}{item.key==='unattended'&&awaitingReviewCount>0?` (${awaitingReviewCount})`:''}</button>
+        ))}
+        <a href="/workspace-builder" className="px-4 py-2.5 rounded-lg font-bold text-sm bg-gray-100 text-gray-800">Workspace Builder</a>
         {/* Form Configuration */}
         <button
           type="button"
@@ -187,11 +83,6 @@ export default function AdminHeader({
           }`}
         >
           Form Studio
-        </button>
-
-        <button type="button" onClick={() => setActiveView('data-retention')}
-          className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView === 'data-retention' ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>
-          Data Retention
         </button>
 
         {/* CSV Export */}
