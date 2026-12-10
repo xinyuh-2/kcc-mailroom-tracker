@@ -354,6 +354,7 @@ async function handleSignOut() {
 
             {/* Package Records Table */}
             <PackageTable
+              customFilter={{search:admin.search,status:admin.statusFilter,dateField:admin.dateField,selectedDate:admin.selectedDate,selectedMonth:admin.selectedMonth,startDate:admin.startDate,endDate:admin.endDate,sortOrder:admin.sortOrder}}
               loading={admin.loading}
               filteredPackages={admin.filteredPackages}
               selectedIds={admin.selectedIds}
@@ -367,6 +368,7 @@ async function handleSignOut() {
               setReviewingPkg={admin.setReviewingPkg}
               handleDeletePackage={admin.handleDeletePackage}
             />
+
 
           </RecordsTab>
         )}

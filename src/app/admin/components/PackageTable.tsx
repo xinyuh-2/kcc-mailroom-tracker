@@ -1,4 +1,10 @@
 'use client';
+import {useEffect,useState} from 'react';
+import {supabase} from '@/lib/supabase';
+import {loadWorkspaceBindings,projectRecord} from '@/lib/workspaceBindings';
+import {formatValue,mediaTypes,attachmentPaths} from '@/lib/recordFields';
+import {fields,type RecordRow} from '@/components/records/CustomRecords';
+import {SavedAttachment} from '@/components/records/DynamicRecordViewer';
 
 import type {
   AdminPackageRow,
@@ -14,6 +20,7 @@ function formatDateTime(value?: string | null) {
 
 interface PackageTableProps {
   loading: boolean;
+  customFilter?: {search:string; status:string; dateField:string; selectedDate:string; selectedMonth:string; startDate:string; endDate:string; sortOrder:string};
   filteredPackages: AdminPackageRow[];
   selectedIds: string[];
   allFilteredSelected: boolean;
@@ -46,6 +53,7 @@ interface PackageTableProps {
 
 export default function PackageTable({
   loading,
+  customFilter,
   filteredPackages,
   selectedIds,
   allFilteredSelected,
@@ -59,6 +67,38 @@ export default function PackageTable({
   handleDeletePackage,
 }: PackageTableProps) {
 
+
+  const [customRows,setCustomRows]=useState<{row:RecordRow; values:Record<string,unknown>}[]>([]);
+  const [customError,setCustomError]=useState('');
+  const [customLoading,setCustomLoading]=useState(true);
+  const [detail,setDetail]=useState<string>('');
+  const [revision,setRevision]=useState(0);
+  const [source,setSource]=useState('all');
+  useEffect(()=>{let live=true; async function load(){
+    setCustomLoading(true);setCustomError('');setCustomRows([]);
+    try {
+      const auth=await supabase.rpc('is_manager'); if(auth.error||auth.data!==true) throw new Error('Manager access required');
+      const {bindings}=await loadWorkspaceBindings();
+      const all=new Map<string,RecordRow>();
+      for(const table of ['form_submissions','universal_submission_records']) for(let offset=0;;offset+=200){
+        const {data,error}=await supabase.from(table).select('form_id,id,submission_id,form_key,configuration_version,submitted_at,field_values,configuration_snapshot').like('form_key','custom_%').order('id').range(offset,offset+199);
+        if(error) throw error;
+        for(const row of (data??[]) as RecordRow[]) if(row.form_key.startsWith('custom_')) all.set(row.submission_id,row);
+        if(!data||data.length<200) break;
+      }
+      if(live) setCustomRows([...all.values()].map(row=>({row,values:projectRecord(row.form_id,row.field_values,bindings)})));
+    } catch(e){if(live)setCustomError(e&&typeof e==='object'&&'message' in e?String(e.message):String(e));}finally{if(live)setCustomLoading(false);}
+  } void load();return()=>{live=false;};},[revision]);
+  const visibleCustom=customRows.filter(({row,values})=>{
+    if(!customFilter||source==='packages'||(source!=='all'&&source!==row.form_key)||customFilter.status!=='All') return false;
+    const f=customFilter;
+    if(f.dateField!=='received_at'&&(f.selectedDate||f.selectedMonth||f.startDate||f.endDate)) return false;
+    const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Pacific/Honolulu',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(row.submitted_at));
+    if(f.selectedDate&&date!==f.selectedDate||f.selectedMonth&&!date.startsWith(f.selectedMonth+'-')||f.startDate&&date<f.startDate||f.endDate&&date>f.endDate) return false;
+    return [row.submission_id,row.configuration_snapshot?.form_name,...Object.values(values).map(formatValue),...Object.values(row.field_values).map(formatValue)].join(' ').toLowerCase().includes(f.search.trim().toLowerCase());
+  }).sort((a,b)=>(customFilter?.sortOrder==='oldest'?1:-1)*a.row.submitted_at.localeCompare(b.row.submitted_at));
+  const shownPackages=source==='all'||source==='packages'?filteredPackages:[];
+
   // Loading State
   if (loading) {
     return (
@@ -69,7 +109,7 @@ export default function PackageTable({
   }
 
   // Empty State
-  if (filteredPackages.length === 0) {
+  if (!customFilter && filteredPackages.length === 0) {
     return (
       <p className="text-sm font-semibold text-gray-600 py-6">
         No matching package records.
@@ -79,6 +119,7 @@ export default function PackageTable({
 
   return (
     <div className="overflow-x-auto">
+      {customFilter&&<div className="flex flex-wrap items-center gap-3 py-3"><label>Data source <select className="border rounded p-2" value={source} onChange={e=>{setSource(e.target.value);setDetail('');}}><option value="all">All sources</option><option value="packages">Packages</option>{[...new Map(customRows.map(({row})=>[row.form_key,row.configuration_snapshot?.form_name??row.form_key])).entries()].map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label><button className="underline" onClick={()=>setRevision(v=>v+1)}>Refresh custom records</button><span>{shownPackages.length} packages · {visibleCustom.length} custom submissions</span>{customLoading&&<span>Loading custom records…</span>}{customError&&<span role="alert" className="text-red-700">{customError}</span>}</div>}
       <table className="w-full text-left border-collapse text-sm">
 
         {/* Table Header */}
@@ -88,7 +129,8 @@ export default function PackageTable({
             <th className="py-2.5 px-2">
               <input
                 type="checkbox"
-                checked={allFilteredSelected}
+                disabled={source!=='all'&&source!=='packages'}
+                checked={allFilteredSelected && shownPackages.length>0}
                 onChange={toggleSelectAllFiltered}
                 aria-label="Select all filtered rows"
               />
@@ -150,7 +192,7 @@ export default function PackageTable({
         {/* Table Body */}
         <tbody className="divide-y divide-gray-200">
 
-          {filteredPackages.map((pkg) => {
+          {shownPackages.map((pkg) => {
             const idStr = String(pkg.id);
             const isChecked = selectedIds.includes(idStr);
 
@@ -444,8 +486,16 @@ export default function PackageTable({
             );
           })}
 
+          {visibleCustom.map(({row,values})=><tr key={'custom:'+row.submission_id} className="bg-blue-50/40">
+            <td className="p-2">—</td><td className="p-2"><strong>{row.configuration_snapshot?.form_name??row.form_key}</strong><div className="text-xs">Custom submission</div></td>
+            <td className="p-2">{formatValue(values.tracking_number)}</td><td className="p-2 font-bold">{formatValue(values.recipient_name)}</td>
+            <td className="p-2">{[values.building,values.room_number].filter(v=>v!=null).map(formatValue).join(' / ')||'—'}</td><td>—</td><td className="p-2">{formatDateTime(row.submitted_at)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Custom</td><td>—</td>
+            <td className="p-2"><button className="underline text-blue-700" onClick={()=>setDetail(detail===row.submission_id?'':row.submission_id)}>View</button></td>
+          </tr>)}
+          {shownPackages.length===0&&visibleCustom.length===0&&!customLoading&&<tr><td colSpan={14} className="p-4">No matching records.</td></tr>}
         </tbody>
       </table>
+      {visibleCustom.filter(({row})=>row.submission_id===detail).map(({row})=><section key={row.submission_id} className="border rounded p-4 space-y-3"><h3 className="font-bold">Submission {row.submission_id}</h3>{fields(row).map(f=><div key={f.field_key}><p className="font-semibold">{f.field_label}</p>{mediaTypes.has(f.field_type)?attachmentPaths(row.field_values[f.field_key]).map((path,i)=><SavedAttachment key={i} path={path} type={f.field_type} label={f.field_label}/>):<p className="whitespace-pre-wrap break-words">{formatValue(row.field_values[f.field_key])}</p>}</div>)}</section>)}
     </div>
   );
 }
