@@ -1,9 +1,14 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useState,Fragment} from 'react';
+import {ColumnEditor,defaults,loadColumns,type Column} from '@/components/records/RecordColumns';
+import {PDFDocument} from 'pdf-lib';
+import {appendMedia,type ExportMedia} from '@/lib/mediaExport';
+import {loadRecordFields} from '@/lib/recordFields';
 import {supabase} from '@/lib/supabase';
-import {loadWorkspaceBindings,projectRecord} from '@/lib/workspaceBindings';
+import {loadWorkspaceBindings,projectRecord,type DataField} from '@/lib/workspaceBindings';
 import {formatValue,mediaTypes,attachmentPaths} from '@/lib/recordFields';
 import {fields,type RecordRow} from '@/components/records/CustomRecords';
+import CustomRecordActions from '@/components/records/CustomRecordActions';
 import {SavedAttachment} from '@/components/records/DynamicRecordViewer';
 
 import type {
@@ -68,6 +73,11 @@ export default function PackageTable({
 }: PackageTableProps) {
 
 
+  const [columns,setColumns]=useState<Column[]>(defaults);
+  const [dictionary,setDictionary]=useState<DataField[]>([]);
+  const [layoutError,setLayoutError]=useState('');
+  const [layoutReady,setLayoutReady]=useState(false);
+  const activeColumns=columns.filter(c=>c.visible);
   const [customRows,setCustomRows]=useState<{row:RecordRow; values:Record<string,unknown>}[]>([]);
   const [customError,setCustomError]=useState('');
   const [customLoading,setCustomLoading]=useState(true);
@@ -78,7 +88,9 @@ export default function PackageTable({
     setCustomLoading(true);setCustomError('');setCustomRows([]);
     try {
       const auth=await supabase.rpc('is_manager'); if(auth.error||auth.data!==true) throw new Error('Manager access required');
-      const {bindings}=await loadWorkspaceBindings();
+      const {bindings,dictionary}=await loadWorkspaceBindings();
+      if(live)setDictionary(dictionary);
+      try {const layout=await loadColumns();if(live){setColumns(layout);setLayoutReady(true);setLayoutError('');}} catch(e){if(live)setLayoutError(String((e as {message?:string}).message??e));}
       const all=new Map<string,RecordRow>();
       for(const table of ['form_submissions','universal_submission_records']) for(let offset=0;;offset+=200){
         const {data,error}=await supabase.from(table).select('form_id,id,submission_id,form_key,configuration_version,submitted_at,field_values,configuration_snapshot').like('form_key','custom_%').order('id').range(offset,offset+199);
@@ -99,6 +111,58 @@ export default function PackageTable({
   }).sort((a,b)=>(customFilter?.sortOrder==='oldest'?1:-1)*a.row.submitted_at.localeCompare(b.row.submitted_at));
   const shownPackages=source==='all'||source==='packages'?filteredPackages:[];
 
+  function packageValue(pkg:AdminPackageRow,key:string):unknown {switch(key){case 'recipient_name':return pkg.recipient_name;case 'tracking_number':return pkg.tracking_number;case 'building':return pkg.building;case 'room_number':return pkg.room_number;case 'processed_by':return pkg.received_by;case 'signature':return pkg.signature_url;case 'package_photos':return pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url;default:return null;}}
+  function renderValue(key:string,value:unknown){const field=dictionary.find(d=>d.field_key===key);if(field?.value_kind==='media'){const paths=attachmentPaths(value);return paths.length?paths.map((path,i)=><SavedAttachment key={i} path={path} type={key==='signature'?'signature':key==='package_photos'?'photo':'file'} label={field.label}/>):'—';}return formatValue(value);}
+  const [mediaExporting,setMediaExporting]=useState(false);
+  async function exportMediaPdf(){
+    if(mediaExporting||!layoutReady||customLoading||customError||layoutError)return;
+    setMediaExporting(true);
+    try{
+      const auth=await supabase.rpc('is_manager');if(auth.error||auth.data!==true)throw new Error('Manager access required');
+      const doc=await PDFDocument.create();
+      for(const pkg of shownPackages){
+        const items:ExportMedia[]=[{label:'Intake photos',value:pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url,bucket:'package-photos'},{label:'Delivery photos',value:pkg.delivery_photo_urls?.length?pkg.delivery_photo_urls:pkg.delivery_photo_url,bucket:'package-photos'},{label:'Intake signature',value:pkg.intake_signature_url,bucket:'package-photos'}];
+        if(pkg.external_pickup_id){const {data,error}=await supabase.from('external_pickups').select('signature_url').eq('id',pkg.external_pickup_id).maybeSingle();if(error)throw error;items.push({label:'Pickup signature',value:data?.signature_url,bucket:'external-pickup-signatures'});}else items.push({label:'Delivery signature',value:pkg.signature_url,bucket:'package-photos'});
+        const saved=await loadRecordFields({packageId:pkg.id,deliveryId:pkg.delivery_id,externalPickupId:pkg.external_pickup_id});
+        for(const f of saved)if(mediaTypes.has(f.field_type))items.push({label:f.field_label,value:f.field_value});
+        await appendMedia(doc,`Package ${pkg.internal_tracking_number||pkg.tracking_number} | ${pkg.recipient_name}`,items);
+      }
+      for(const {row} of visibleCustom)await appendMedia(doc,`${row.configuration_snapshot?.form_name??row.form_key} | ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})));
+      if(!doc.getPageCount()){alert('No attachments in filtered records.');return;}
+      const bytes=await doc.save();const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:'application/pdf'}));const a=document.createElement('a');a.href=url;a.download='unified-record-attachments.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }catch(e){alert('Media export failed: '+(e instanceof Error?e.message:JSON.stringify(e)));}finally{setMediaExporting(false);}
+  }
+  // Export the rendered data columns, in the same order as the visible table.
+  function exportVisible(kind: 'csv' | 'pdf') {
+    const table = document.getElementById('manager-unified-records');
+    if (!table || !layoutReady || customLoading || customError || layoutError) return;
+    const headers = activeColumns.map(c => c.label);
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'))
+      .filter(tr => tr.cells.length === headers.length + 2)
+      .map(tr => Array.from(tr.cells).slice(1, -1).map(cell => {
+        const select = cell.querySelector('select');
+        if (select) return select.options[select.selectedIndex]?.text ?? select.value;
+        return cell.innerText.trim();
+      }));
+    if (kind === 'csv') {
+      const quote = (v: string) => '"' + (/^[\s]*[=+@-]|^[\t\r\n]/.test(v) ? "'" + v : v).replace(/"/g, '""') + '"';
+      const blob = new Blob(['\uFEFF', [headers, ...rows].map(r => r.map(quote).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'unified-records.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+    const win = window.open('', '_blank');
+    if (!win) { window.alert('Allow pop-ups to print the unified records.'); return; }
+    const doc = win.document;
+    doc.title = 'Unified records';
+    const style = doc.createElement('style'); style.textContent = '@page{size:landscape;margin:12mm}body{font:10pt Arial,sans-serif}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:5px;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#eee}thead{display:table-header-group}tr{break-inside:avoid}'; doc.head.append(style);
+    const heading = doc.createElement('h2'); heading.textContent = 'Unified records'; doc.body.append(heading);
+    const info = doc.createElement('p'); info.textContent = `${rows.length} records • ${formatDateTime(new Date().toISOString())} HST`; doc.body.append(info);
+    const output = doc.createElement('table'); const head = output.createTHead().insertRow();
+    headers.forEach(v => {const th = doc.createElement('th'); th.textContent = v; head.append(th);});
+    const body = output.createTBody(); rows.forEach(r => {const tr = body.insertRow(); r.forEach(v => {tr.insertCell().textContent = v;});}); doc.body.append(output);
+    win.focus(); win.print();
+  }
   // Loading State
   if (loading) {
     return (
@@ -120,7 +184,10 @@ export default function PackageTable({
   return (
     <div className="overflow-x-auto">
       {customFilter&&<div className="flex flex-wrap items-center gap-3 py-3"><label>Data source <select className="border rounded p-2" value={source} onChange={e=>{setSource(e.target.value);setDetail('');}}><option value="all">All sources</option><option value="packages">Packages</option>{[...new Map(customRows.map(({row})=>[row.form_key,row.configuration_snapshot?.form_name??row.form_key])).entries()].map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label><button className="underline" onClick={()=>setRevision(v=>v+1)}>Refresh custom records</button><span>{shownPackages.length} packages · {visibleCustom.length} custom submissions</span>{customLoading&&<span>Loading custom records…</span>}{customError&&<span role="alert" className="text-red-700">{customError}</span>}</div>}
-      <table className="w-full text-left border-collapse text-sm">
+      {customFilter&&layoutReady&&<ColumnEditor columns={columns} dictionary={dictionary} onPublish={setColumns}/>}
+      {layoutError&&<p role="alert">Column configuration unavailable: {layoutError}</p>}
+      {customFilter && <div className="flex gap-2 py-2"><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('csv')}>Export unified CSV</button><button type="button" className="border rounded p-2" disabled={!layoutReady || customLoading || !!customError || !!layoutError || !activeColumns.length} onClick={()=>exportVisible('pdf')}>Print / Save unified PDF</button><button type="button" className="border rounded p-2" disabled={mediaExporting||!layoutReady||customLoading||!!customError||!!layoutError} onClick={()=>void exportMediaPdf()}>{mediaExporting?"Preparing attachments…":"Export media PDF"}</button></div>}
+      <table id={customFilter ? 'manager-unified-records' : undefined} className="w-full text-left border-collapse text-sm">
 
         {/* Table Header */}
         <thead>
@@ -136,52 +203,7 @@ export default function PackageTable({
               />
             </th>
 
-            <th className="py-2.5 px-2 font-extrabold">
-              Internal Tracking #
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Company Tracking #
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Addressee
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Destination
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Found Location
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Intake / Received (HST)
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Released (HST)
-            </th>
-            <th className="py-2.5 px-2 font-extrabold">
-              Release Method
-            </th>
-            <th className="py-2.5 px-2 font-extrabold">
-              Delivered By
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Picked Up By
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Status
-            </th>
-
-            <th className="py-2.5 px-2 font-extrabold">
-              Review Status
-            </th>
-
+            {activeColumns.map(c=><th key={c.id} className="py-2.5 px-2 font-extrabold">{c.label}</th>)}
             <th className="py-2.5 px-2 font-extrabold">
               Actions
             </th>
@@ -237,8 +259,7 @@ export default function PackageTable({
                   />
                 </td>
 
-                {/* Internal Tracking Number */}
-                <td className="py-2.5 px-2">
+{activeColumns.map(c=><Fragment key={c.id}>{(()=>{switch(c.target){case "legacy:0": return (<td className="py-2.5 px-2">
                   <div className="font-extrabold text-blue-800 whitespace-nowrap">
                     {pkg.internal_tracking_number || '—'}
                   </div>
@@ -248,10 +269,7 @@ export default function PackageTable({
                       Unattended Mail
                     </span>
                   )}
-                </td>
-
-                {/* Carrier Tracking Number */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:1": return (<td className="py-2.5 px-2">
                   <div className="font-bold text-gray-900 break-all">
                     {pkg.tracking_number || '—'}
                   </div>
@@ -268,10 +286,7 @@ export default function PackageTable({
                       {pkg.notes}
                     </div>
                   )}
-                </td>
-
-                {/* Recipient Information */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:2": return (<td className="py-2.5 px-2">
                   <div className="font-bold text-gray-900">
                     {pkg.recipient_name || 'Unknown'}
                   </div>
@@ -279,10 +294,7 @@ export default function PackageTable({
                   <div className="text-xs text-gray-500">
                     {pkg.recipient_email || '—'}
                   </div>
-                </td>
-
-                {/* Intended Destination */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:3": return (<td className="py-2.5 px-2">
                   <div className="font-semibold">
                     {pkg.building || '—'}
                   </div>
@@ -292,10 +304,7 @@ export default function PackageTable({
                       Room: {pkg.room_number}
                     </div>
                   )}
-                </td>
-
-                {/* Found Location */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:4": return (<td className="py-2.5 px-2">
                   {isUnattended ? (
                     <div className="min-w-[140px]">
 
@@ -319,10 +328,7 @@ export default function PackageTable({
                       —
                     </span>
                   )}
-                </td>
-
-                {/* Received Information */}
-                <td className="py-2.5 px-2 text-xs">
+                </td>);case "legacy:5": return (<td className="py-2.5 px-2 text-xs">
                   <div>
                     {formatDateTime(pkg.intake_completed_at || pkg.received_at)}
                     {isUnattended && !pkg.intake_completed_at && <div className="text-gray-500">Report / received time</div>}
@@ -336,16 +342,11 @@ export default function PackageTable({
                       {pkg.received_by_position}
                     </div>
                   )}
-                </td>
-
-                <td className="py-2.5 px-2 text-xs whitespace-nowrap">
+                </td>);case "legacy:6": return (<td className="py-2.5 px-2 text-xs whitespace-nowrap">
                   {formatDateTime(pkg.delivered_at)}
-                </td>
-                <td className="py-2.5 px-2 text-xs font-semibold">
+                </td>);case "legacy:7": return (<td className="py-2.5 px-2 text-xs font-semibold">
                   {pkg.release_method || (pkg.external_pickup_id ? 'External Pickup' : pkg.delivery_id ? 'Internal Delivery' : '—')}
-                </td>
-                {/* Delivering Staff */}
-                <td className="py-2.5 px-2 text-xs">
+                </td>);case "legacy:8": return (<td className="py-2.5 px-2 text-xs">
                   <div className="font-semibold text-gray-900">
                     {pkg.delivered_by || '—'}
                   </div>
@@ -354,15 +355,9 @@ export default function PackageTable({
                       {pkg.delivered_by_position}
                     </div>
                   )}
-                </td>
-
-                {/* Picked Up By */}
-                <td className="py-2.5 px-2 font-semibold text-gray-900">
+                </td>);case "legacy:9": return (<td className="py-2.5 px-2 font-semibold text-gray-900">
                   {pkg.picked_up_by || '—'}
-                </td>
-
-                {/* Package Status */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:10": return (<td className="py-2.5 px-2">
                   <select
                     value={pkg.status || 'Pending'}
                     disabled={updatingRowId === idStr || Boolean(pkg.external_pickup_id || pkg.delivery_id)}
@@ -396,10 +391,7 @@ export default function PackageTable({
                       </option>
                     )}
                   </select>
-                </td>
-
-                {/* Review Status */}
-                <td className="py-2.5 px-2">
+                </td>);case "legacy:11": return (<td className="py-2.5 px-2">
                   {isUnattended ? (
                     <div>
 
@@ -427,8 +419,7 @@ export default function PackageTable({
                       —
                     </span>
                   )}
-                </td>
-
+                </td>);default: return <td className="p-2">{renderValue(c.target,packageValue(pkg,c.target))}</td>;}})()}</Fragment>)}
                 {/* Package Actions */}
                 <td className="py-2.5 px-2">
                   <div className="flex flex-wrap gap-1.5 min-w-[130px]">
@@ -487,15 +478,13 @@ export default function PackageTable({
           })}
 
           {visibleCustom.map(({row,values})=><tr key={'custom:'+row.submission_id} className="bg-blue-50/40">
-            <td className="p-2">—</td><td className="p-2"><strong>{row.configuration_snapshot?.form_name??row.form_key}</strong><div className="text-xs">Custom submission</div></td>
-            <td className="p-2">{formatValue(values.tracking_number)}</td><td className="p-2 font-bold">{formatValue(values.recipient_name)}</td>
-            <td className="p-2">{[values.building,values.room_number].filter(v=>v!=null).map(formatValue).join(' / ')||'—'}</td><td>—</td><td className="p-2">{formatDateTime(row.submitted_at)}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Custom</td><td>—</td>
+            <td className="p-2">—</td>{activeColumns.map(c=><td key={c.id} className="p-2">{c.target==='legacy:0'?<><strong>{row.configuration_snapshot?.form_name??row.form_key}</strong><div className="text-xs">Custom submission</div></>:c.target==='legacy:1'?formatValue(values.tracking_number):c.target==='legacy:2'?formatValue(values.recipient_name):c.target==='legacy:3'?[values.building,values.room_number].filter(v=>v!=null).map(formatValue).join(' / ')||'—':c.target==='legacy:5'?formatDateTime(row.submitted_at):c.target==='legacy:10'?'Custom':c.target.startsWith('legacy:')?'—':renderValue(c.target,values[c.target])}</td>)}
             <td className="p-2"><button className="underline text-blue-700" onClick={()=>setDetail(detail===row.submission_id?'':row.submission_id)}>View</button></td>
           </tr>)}
-          {shownPackages.length===0&&visibleCustom.length===0&&!customLoading&&<tr><td colSpan={14} className="p-4">No matching records.</td></tr>}
+          {shownPackages.length===0&&visibleCustom.length===0&&!customLoading&&<tr><td colSpan={activeColumns.length+2} className="p-4">No matching records.</td></tr>}
         </tbody>
       </table>
-      {visibleCustom.filter(({row})=>row.submission_id===detail).map(({row})=><section key={row.submission_id} className="border rounded p-4 space-y-3"><h3 className="font-bold">Submission {row.submission_id}</h3>{fields(row).map(f=><div key={f.field_key}><p className="font-semibold">{f.field_label}</p>{mediaTypes.has(f.field_type)?attachmentPaths(row.field_values[f.field_key]).map((path,i)=><SavedAttachment key={i} path={path} type={f.field_type} label={f.field_label}/>):<p className="whitespace-pre-wrap break-words">{formatValue(row.field_values[f.field_key])}</p>}</div>)}</section>)}
+      {visibleCustom.filter(({row})=>row.submission_id===detail).map(({row})=><section key={row.submission_id} className="border rounded p-4 space-y-3"><h3 className="font-bold">Submission {row.submission_id}</h3><CustomRecordActions key={row.submission_id} row={row} onDone={()=>{setDetail('');setRevision(v=>v+1);}}/>{fields(row).map(f=><div key={f.field_key}><p className="font-semibold">{f.field_label}</p>{mediaTypes.has(f.field_type)?attachmentPaths(row.field_values[f.field_key]).map((path,i)=><SavedAttachment key={i} path={path} type={f.field_type} label={f.field_label}/>):<p className="whitespace-pre-wrap break-words">{formatValue(row.field_values[f.field_key])}</p>}</div>)}</section>)}
     </div>
   );
 }
