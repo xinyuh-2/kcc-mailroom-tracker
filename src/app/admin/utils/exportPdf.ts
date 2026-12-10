@@ -1,3 +1,4 @@
+import { loadRecordFields, groupRecordFields, attachmentPaths, formatValue, mediaTypes, type SavedField } from '@/lib/recordFields';
 
 import type { AdminPackageRow } from '../types';
 import { supabase } from '@/lib/supabase';
@@ -47,6 +48,45 @@ async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extrac
     reader.onerror = () => reject(new Error('Pickup signature read failed'));
     reader.readAsDataURL(blob);
   });
+}
+
+// Embed authorized custom images before printing; never export private signed URLs.
+async function renderSavedField(field: SavedField): Promise<string> {
+  const label = escapeHtml(field.field_label);
+  let content = '';
+  if (mediaTypes.has(field.field_type)) {
+    const paths = attachmentPaths(field.field_value);
+    const items = await Promise.all(paths.map(async (path, index) => {
+      if (field.field_type === 'file') return `<div>Attachment ${index + 1}: ${escapeHtml(path.split('/').pop() || 'File')}</div>`;
+      try {
+        const {data, error} = await supabase.storage.from('custom-form-media').createSignedUrl(path, 300);
+        if (error || !data?.signedUrl) throw new Error('Access denied');
+        const response = await fetch(data.signedUrl);
+        if (!response.ok) throw new Error('Download failed');
+        const blob = await response.blob();
+        if (!['image/png','image/jpeg','image/webp','image/gif'].includes(blob.type)) throw new Error('Unsupported image');
+        const url = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        return `<img class="${field.field_type === 'signature' ? 'sig' : 'thumb'}" src="${escapeHtml(url)}" alt="${label}" />`;
+      } catch {
+        return `<div class="muted">Image ${index + 1} unavailable — check attachment permissions.</div>`;
+      }
+    }));
+    content = items.join('') || 'No attachment recorded';
+  } else {
+    content = escapeHtml(formatValue(field.field_value));
+  }
+  return `<div class="dynamic-field"><strong>${label}</strong><div>${content}</div></div>`;
+}
+async function renderSavedSections(p: AdminPackageRow): Promise<string> {
+  const fields = await loadRecordFields({packageId:p.id, deliveryId:p.delivery_id, externalPickupId:p.external_pickup_id});
+  const groups = groupRecordFields(fields);
+  if (!groups.length) return '<p class="muted">No additional saved fields visible to this account.</p>';
+  return (await Promise.all(groups.map(async group => `<section><div class="section-title">${escapeHtml(group.title)}</div>${(await Promise.all(group.fields.map(renderSavedField))).join('')}</section>`))).join('');
 }
 
 export async function exportToPdf(
@@ -154,6 +194,7 @@ export async function exportToPdf(
           ? `<img src="${escapeHtml(sigUrl)}" alt="Signature" class="sig" />`
           : '<span class="muted">No signature</span>';
 
+        const savedSections = await renderSavedSections(p);
         return `
           <div class="card ${isUnattended ? 'unattended-card' : ''}">
 
@@ -377,6 +418,7 @@ export async function exportToPdf(
 
             </div>
 
+            ${savedSections}
           </div>
         `;
       })
@@ -450,10 +492,12 @@ export async function exportToPdf(
               border-radius: 10px;
               padding: 14px;
               margin-bottom: 16px;
-              page-break-inside: avoid;
-              break-inside: avoid;
+              page-break-inside: auto;
+              break-inside: auto;
             }
 
+            .dynamic-field { padding: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid; }
+            .section-title { break-after: avoid; }
             .unattended-card {
               border-left: 4px solid #d97706;
             }

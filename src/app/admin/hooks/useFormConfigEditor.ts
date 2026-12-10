@@ -466,6 +466,24 @@ async function deleteSection(
     if (error) throw error;
   }, 'Section and its fields deleted successfully.');
 }
+  async function moveField(fieldId: string, sectionId: string, beforeId?: string) {
+    if (!selectedForm || !sections.some(s => s.id === sectionId)) return false;
+    const field = fields.find(f => f.id === fieldId);
+    if (!field || beforeId === fieldId) return false;
+    const ordered = getSectionFields(sectionId).filter(f => f.id !== fieldId);
+    const index = beforeId ? ordered.findIndex(f => f.id === beforeId) : ordered.length;
+    if (index < 0) return false;
+    ordered.splice(index, 0, field);
+    return runMutation(async () => {
+      for (const [i, item] of ordered.entries()) {
+        const order = (i + 1) * 10;
+        if (item.section_id === sectionId && item.display_order === order) continue;
+        const { error } = await supabase.from('form_fields').update({section_id: sectionId, display_order: order}).eq('id', item.id).eq('form_id', selectedForm.id).select('id').single();
+        if (error) throw error;
+      }
+    }, 'Field moved.');
+  }
+
   async function updateField(
     fieldId: string,
     changes: Partial<
@@ -690,6 +708,7 @@ async function restoreConfiguration(
     addField,
     updateSection,
     deleteSection,
+    moveField,
     updateField,
     deleteField,
 
