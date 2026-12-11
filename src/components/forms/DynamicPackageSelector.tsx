@@ -197,13 +197,6 @@ export default function DynamicPackageSelector({
       item => nextIds.includes(item.id)
     );
 
-    if (!sameAddressee(nextPackages)) {
-      setSelectionError(
-        'Please select packages for the same addressee only.'
-      );
-      return;
-    }
-
     updateSelection(nextIds);
   }
 
