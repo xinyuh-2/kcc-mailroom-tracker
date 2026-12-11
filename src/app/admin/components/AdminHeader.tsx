@@ -68,8 +68,8 @@ export default function AdminHeader({
 
       <div className="flex flex-wrap gap-2">
 
-        {navigation.filter(item=>item.visible).map(item=>(
-          <button key={item.key} type="button" onClick={()=>setActiveView(item.key)} className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView===item.key?'bg-blue-700 text-white':'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>{item.label}{item.key==='unattended'&&awaitingReviewCount>0?` (${awaitingReviewCount})`:''}</button>
+        {navigation.filter(item=>item.visible).map(item=>item.key.startsWith('page_') ? <a key={item.key} href={`/workspace-page/${item.key}`} className="px-4 py-2.5 rounded-lg font-bold text-sm bg-gray-100 text-gray-800">{item.label}</a> : (
+          <button key={item.key} type="button" onClick={()=>setActiveView(item.key as AdminView)} className={`px-4 py-2.5 rounded-lg font-bold text-sm ${activeView===item.key?'bg-blue-700 text-white':'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>{item.label}{item.key==='unattended'&&awaitingReviewCount>0?` (${awaitingReviewCount})`:''}</button>
         ))}
         <a href="/workspace-builder" className="px-4 py-2.5 rounded-lg font-bold text-sm bg-gray-100 text-gray-800">Workspace Builder</a>
         {/* Form Configuration */}

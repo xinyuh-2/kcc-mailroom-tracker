@@ -15,7 +15,7 @@ export function fields(row:RecordRow):Field[]{
  for(const key of Object.keys(row.field_values??{})) if(!map.has(key)) map.set(key,{field_key:key,field_label:key,field_type:'text'});
  return [...map.values()];
 }
-export default function CustomRecords({mapped=false}:{mapped?:boolean}){
+export default function CustomRecords({mapped=false,sourceKeys}:{mapped?:boolean;sourceKeys?:string[]}){
  const [dictionary,setDictionary]=useState<DataField[]>([]); const [bindings,setBindings]=useState<FieldBinding[]>([]);
  const [catalog,setCatalog]=useState<Catalog[]>([]); const [rows,setRows]=useState<RecordRow[]>([]); const [selected,setSelected]=useState(''); const [search,setSearch]=useState(''); const [detail,setDetail]=useState(''); const [error,setError]=useState(''); const [loading,setLoading]=useState(true); const [revision,setRevision]=useState(0);
  useEffect(()=>{let live=true; async function load(){setLoading(true);setError('');setRows([]);setCatalog([]);try{
@@ -24,10 +24,10 @@ export default function CustomRecords({mapped=false}:{mapped?:boolean}){
  const mapping=await loadWorkspaceBindings(); if(live){setDictionary(mapping.dictionary);setBindings(mapping.bindings);}
  const all=new Map<string,RecordRow>();
  for(const table of ['form_submissions','universal_submission_records']) for(let offset=0;;offset+=200){
- const {data,error}=await supabase.from(table).select('form_id,id,submission_id,form_key,configuration_version,submitted_at,field_values,configuration_snapshot').like('form_key','custom_%').order('submitted_at',{ascending:false}).order('id').range(offset,offset+199); if(error) throw error;
+ let query=supabase.from(table).select('form_id,id,submission_id,form_key,configuration_version,submitted_at,field_values,configuration_snapshot').like('form_key','custom_%'); if(sourceKeys) query=query.in('form_key',sourceKeys); const {data,error}=await query.order('submitted_at',{ascending:false}).order('id').range(offset,offset+199); if(error) throw error;
  for(const row of (data??[]) as RecordRow[]) all.set(row.submission_id,row); if(!data||data.length<200) break;
  }
- const records=[...all.values()].sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at)); const list=(forms??[]) as Catalog[]; const visible=list.filter(f=>f.version>0||records.some(r=>r.form_key===f.form_key));
+ const records=[...all.values()].filter(r=>!sourceKeys||sourceKeys.includes(r.form_key)).sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at)); const list=((forms??[]) as Catalog[]).filter(f=>!sourceKeys||sourceKeys.includes(f.form_key)); const visible=list.filter(f=>f.version>0||records.some(r=>r.form_key===f.form_key));
  for(const r of records) if(!visible.some(f=>f.form_key===r.form_key)) visible.push({form_key:r.form_key,form_name:r.configuration_snapshot?.form_name??r.form_key,published_config:null,version:r.configuration_version});
  if(live){setRows(records);setCatalog(visible);setSelected(old=>visible.some(f=>f.form_key===old)?old:visible[0]?.form_key??'');}
  }catch(e){if(live)setError(e&&typeof e==='object'&&'message' in e?String(e.message):String(e));}finally{if(live)setLoading(false);}}
