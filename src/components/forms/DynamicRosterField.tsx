@@ -21,7 +21,7 @@ export default function DynamicRosterField({ field, value, onChange, error, disa
     async function load() {
       setLoading(true);
       setLoadError(null);
-      setEntries([]);
+      // Retain the last loaded roster during a network refresh.
       try {
         const result = isGuard
           ? await supabase.from('security_guards').select('id,name').eq('active', true).order('name')

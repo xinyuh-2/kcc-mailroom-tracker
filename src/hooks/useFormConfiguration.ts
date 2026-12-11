@@ -42,9 +42,12 @@ export function useFormConfiguration(formKey: FormKey) {
   }, [formKey, refreshVersion]);
 
   useEffect(() => {
+    // Retry an initial failed load when connectivity returns, but never
+    // reload an already-open form: loading would unmount its live draft.
+    if (snapshot?.form_key === formKey || loading) return;
     window.addEventListener('online', refresh);
     return () => window.removeEventListener('online', refresh);
-  }, [refresh]);
+  }, [refresh, snapshot, formKey, loading]);
 
   const configuration = snapshot?.form_key === formKey ? snapshot : null;
   const sections = useMemo(() => (configuration?.sections ?? [])
