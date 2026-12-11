@@ -356,23 +356,39 @@ export default function DynamicMediaField({
           </div>
         </>
       ) : !signature && paths.length < max ? (
-        <input
-          id={id}
-          type="file"
-          accept={allowed.join(',')}
-          multiple={max - paths.length > 1}
-          disabled={blocked}
-          onChange={e => {
-            const files = Array.from(
-              e.currentTarget.files ?? []
-            );
-
-            e.currentTarget.value = '';
-
-            void upload(files);
-          }}
-          className="block w-full text-sm"
-        />
+        <div>
+          <label
+            htmlFor={id}
+            className={`flex min-h-24 w-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-400 bg-slate-50 p-4 text-center text-blue-800 focus-within:ring-2 focus-within:ring-blue-600 ${blocked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+          >
+            <svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              {field.field_type === 'file' ? (
+                <><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 16v4h16v-4"/></>
+              ) : (
+                <><path d="M14 4H10L8 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-4z"/><circle cx="12" cy="13" r="3"/></>
+              )}
+            </svg>
+            <span className="font-semibold">{busy ? 'Uploading...' : field.field_type === 'file' ? 'Add files' : 'Add photos'}</span>
+            <span className="text-xs text-slate-600">{field.field_type === 'file' ? 'Choose files' : 'Take a photo or choose from library'}</span>
+            <input
+              id={id}
+              type="file"
+              accept={allowed.join(',')}
+              multiple={max - paths.length > 1}
+              disabled={blocked}
+              onChange={e => {
+                const files = Array.from(
+                  e.currentTarget.files ?? []
+                );
+    
+                e.currentTarget.value = '';
+    
+                void upload(files);
+              }}
+              className="sr-only"
+            />
+          </label>
+        </div>
       ) : null}
 
       {paths.map((path, index) => (
@@ -383,7 +399,7 @@ export default function DynamicMediaField({
           <span>
             {signature
               ? 'Signature saved'
-              : `Attachment ${index + 1}`}
+              : `${field.field_type === 'file' ? 'Attachment' : 'Photo'} ${index + 1} saved`}
           </span>
 
           <button
