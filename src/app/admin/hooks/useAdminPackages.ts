@@ -35,6 +35,24 @@ import {
 
 } from '../utils/mediaUtils';
 
+// Advance by the actual returned count to respect server-side row limits.
+async function fetchAllRows<T>(
+  source: string,
+  query: (from: number, to: number) => PromiseLike<{
+    data: T[] | null;
+    error: { message: string } | null;
+  }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (;;) {
+    const { data, error } = await query(rows.length, rows.length + pageSize - 1);
+    if (error) throw new Error(`${source}: ${error.message}`);
+    if (!data?.length) return rows;
+    rows.push(...data);
+  }
+}
+
 export function useAdminPackages(unlocked: boolean) {
   // ==========================================
   // STATE
@@ -81,103 +99,97 @@ export function useAdminPackages(unlocked: boolean) {
   // ==========================================
   const loadAllData = useCallback(async () => {
     setLoading(true);
-    const [pkgRes, delRes, dirRes] = await Promise.all([
-      supabase
-        .from('packages')
-        .select('*')
-        .is('deleted_at', null)
-        .order('received_at', { ascending: false }),
-      supabase
-        .from('deliveries')
-        .select('id, signature_url, photo_url, photo_urls'),
-      supabase
-        .from('recipient_directory')
-        .select('*')
-        .order('name', { ascending: true }),
-    ]);
-    if (pkgRes.error) {
-      console.error('Packages:', pkgRes.error);
-    }
-    if (delRes.error) {
-      console.error('Deliveries:', delRes.error);
-    }
-    if (dirRes.error) {
-      console.error('Directory error:', dirRes.error.message);
-    }
-    const deliveryById = new Map<
-      string,
-      {
-        signature_url: string | null;
-        photo_url: string | null;
-        photo_urls: string[];
+    try {
+      const [packageRows, deliveryRows, directoryRows] = await Promise.all([
+        fetchAllRows('Packages', (from, to) => supabase
+          .from('packages').select('*').is('deleted_at', null)
+          .order('received_at', { ascending: false })
+          .order('id', { ascending: true }).range(from, to)),
+        fetchAllRows('Deliveries', (from, to) => supabase
+          .from('deliveries').select('id, signature_url, photo_url, photo_urls')
+          .order('id', { ascending: true }).range(from, to)),
+        fetchAllRows('Directory', (from, to) => supabase
+          .from('recipient_directory').select('*')
+          .order('name', { ascending: true })
+          .order('id', { ascending: true }).range(from, to)),
+      ]);
+      const deliveryById = new Map<
+        string,
+        {
+          signature_url: string | null;
+          photo_url: string | null;
+          photo_urls: string[];
+        }
+      >();
+      for (const del of deliveryRows) {
+        if (del.id) {
+          const delUrls =
+            Array.isArray(del.photo_urls) &&
+            del.photo_urls.length > 0
+              ? del.photo_urls
+              : del.photo_url
+                ? [del.photo_url]
+                : [];
+          deliveryById.set(del.id, {
+            signature_url: del.signature_url ?? null,
+            photo_url: delUrls[0] ?? del.photo_url ?? null,
+            photo_urls: delUrls,
+          });
+        }
       }
-    >();
-    for (const del of delRes.data || []) {
-      if (del.id) {
-        const delUrls =
-          Array.isArray(del.photo_urls) &&
-          del.photo_urls.length > 0
-            ? del.photo_urls
-            : del.photo_url
-              ? [del.photo_url]
-              : [];
-        deliveryById.set(del.id, {
-          signature_url: del.signature_url ?? null,
-          photo_url: delUrls[0] ?? del.photo_url ?? null,
-          photo_urls: delUrls,
+      const mergedPackages: AdminPackageRow[] =
+        packageRows.map((pkg) => {
+          const linkedDelivery = pkg.delivery_id
+            ? deliveryById.get(pkg.delivery_id)
+            : undefined;
+          const intakeUrls =
+            Array.isArray(pkg.photo_urls) &&
+            pkg.photo_urls.length > 0
+              ? pkg.photo_urls
+              : pkg.photo_url
+                ? [pkg.photo_url]
+                : [];
+          const deliveryUrls =
+            Array.isArray(pkg.delivery_photo_urls) &&
+            pkg.delivery_photo_urls.length > 0
+              ? pkg.delivery_photo_urls
+              : linkedDelivery?.photo_urls?.length
+                ? linkedDelivery.photo_urls
+                : pkg.delivery_photo_url
+                  ? [pkg.delivery_photo_url]
+                  : linkedDelivery?.photo_url
+                    ? [linkedDelivery.photo_url]
+                    : [];
+          return {
+            ...pkg,
+            photo_url:
+              intakeUrls[0] ?? pkg.photo_url ?? null,
+            photo_urls: intakeUrls,
+            signature_url:
+              pkg.signature_url ||
+              linkedDelivery?.signature_url ||
+              null,
+            delivery_photo_url:
+              deliveryUrls[0] ??
+              linkedDelivery?.photo_url ??
+              null,
+            delivery_photo_urls: deliveryUrls,
+            manager_notes: pkg.manager_notes ?? '',
+          };
         });
-      }
+      setPackages(mergedPackages);
+      setSelectedIds((prev) =>
+        prev.filter((id) =>
+          mergedPackages.some((p) => String(p.id) === id)
+        )
+      );
+      setDirectory(directoryRows as DirectoryEntry[]);
+    } catch (error) {
+      console.error('Record refresh failed:', error);
+      alert('Could not refresh all records. Previously loaded records were retained. Please reload before making changes.');
+    } finally {
+      setLoading(false);
     }
-    const mergedPackages: AdminPackageRow[] =
-      (pkgRes.data || []).map((pkg) => {
-        const linkedDelivery = pkg.delivery_id
-          ? deliveryById.get(pkg.delivery_id)
-          : undefined;
-        const intakeUrls =
-          Array.isArray(pkg.photo_urls) &&
-          pkg.photo_urls.length > 0
-            ? pkg.photo_urls
-            : pkg.photo_url
-              ? [pkg.photo_url]
-              : [];
-        const deliveryUrls =
-          Array.isArray(pkg.delivery_photo_urls) &&
-          pkg.delivery_photo_urls.length > 0
-            ? pkg.delivery_photo_urls
-            : linkedDelivery?.photo_urls?.length
-              ? linkedDelivery.photo_urls
-              : pkg.delivery_photo_url
-                ? [pkg.delivery_photo_url]
-                : linkedDelivery?.photo_url
-                  ? [linkedDelivery.photo_url]
-                  : [];
-        return {
-          ...pkg,
-          photo_url:
-            intakeUrls[0] ?? pkg.photo_url ?? null,
-          photo_urls: intakeUrls,
-          signature_url:
-            pkg.signature_url ||
-            linkedDelivery?.signature_url ||
-            null,
-          delivery_photo_url:
-            deliveryUrls[0] ??
-            linkedDelivery?.photo_url ??
-            null,
-          delivery_photo_urls: deliveryUrls,
-          manager_notes: pkg.manager_notes ?? '',
-        };
-      });
-    setPackages(mergedPackages);
-    setSelectedIds((prev) =>
-      prev.filter((id) =>
-        mergedPackages.some((p) => String(p.id) === id)
-      )
-    );
-    if (dirRes.data) {
-      setDirectory(dirRes.data as DirectoryEntry[]);
-    }
-    setLoading(false);
   }, []);
   // Load records after manager unlocks the dashboard
   useEffect(() => {
