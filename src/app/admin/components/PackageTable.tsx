@@ -79,6 +79,11 @@ export default function PackageTable({
   const [layoutReady,setLayoutReady]=useState(false);
   const activeColumns=columns.filter(c=>c.visible);
   const [customRows,setCustomRows]=useState<{row:RecordRow; values:Record<string,unknown>}[]>([]);
+  const [links,setLinks]=useState<Record<string,string>>({});
+  const [linkTarget,setLinkTarget]=useState('');
+  const [linkBusy,setLinkBusy]=useState(false);
+  const [linkError,setLinkError]=useState('');
+  async function changeLink(id:string,target:string){setLinkBusy(true);setLinkError('');try{const {error}=await supabase.rpc('set_workspace_record_link',{p_submission_id:id,p_package_id:target||null});if(error)throw error;setRevision(v=>v+1);setDetail('');}catch(e){setLinkError(String((e as {message?:string}).message??e));}finally{setLinkBusy(false);}}
   const [customError,setCustomError]=useState('');
   const [customLoading,setCustomLoading]=useState(true);
   const [detail,setDetail]=useState<string>('');
@@ -98,6 +103,9 @@ export default function PackageTable({
         for(const row of (data??[]) as RecordRow[]) if(row.form_key.startsWith('custom_')) all.set(row.submission_id,row);
         if(!data||data.length<200) break;
       }
+      const nextLinks:Record<string,string>={};
+      for(let offset=0;;offset+=200){const {data,error}=await supabase.from('workspace_record_links').select('submission_id,package_id').order('submission_id').range(offset,offset+199);if(error)throw error;for(const r of data??[])nextLinks[r.submission_id]=r.package_id;if(!data||data.length<200)break;}
+      if(live)setLinks(nextLinks);
       if(live) setCustomRows([...all.values()].map(row=>({row,values:projectRecord(row.form_id,row.field_values,bindings)})));
     } catch(e){if(live)setCustomError(e&&typeof e==='object'&&'message' in e?String(e.message):String(e));}finally{if(live)setCustomLoading(false);}
   } void load();return()=>{live=false;};},[revision]);
@@ -111,7 +119,9 @@ export default function PackageTable({
   }).sort((a,b)=>(customFilter?.sortOrder==='oldest'?1:-1)*a.row.submitted_at.localeCompare(b.row.submitted_at));
   const shownPackages=source==='all'||source==='packages'?filteredPackages:[];
 
-  function packageValue(pkg:AdminPackageRow,key:string):unknown {switch(key){case 'recipient_name':return pkg.recipient_name;case 'tracking_number':return pkg.tracking_number;case 'building':return pkg.building;case 'room_number':return pkg.room_number;case 'processed_by':return pkg.received_by;case 'signature':return pkg.signature_url;case 'package_photos':return pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url;default:return null;}}
+  const related=(id:string)=>customRows.filter(({row})=>links[row.submission_id]===id);
+  const standalone=visibleCustom.filter(({row})=>!shownPackages.some(p=>p.id===links[row.submission_id]));
+  function packageValue(pkg:AdminPackageRow,key:string):unknown {switch(key){case 'recipient_name':return pkg.recipient_name;case 'tracking_number':return pkg.tracking_number;case 'building':return pkg.building;case 'room_number':return pkg.room_number;case 'processed_by':return pkg.received_by;case 'signature':return pkg.signature_url;case 'package_photos':return pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url;default:{const vals=related(pkg.id).map(r=>r.values[key]).filter(v=>v!=null);return vals.length?vals.flat():null;}}}
   function renderValue(key:string,value:unknown){const field=dictionary.find(d=>d.field_key===key);if(field?.value_kind==='media'){const paths=attachmentPaths(value);return paths.length?paths.map((path,i)=><SavedAttachment key={i} path={path} type={key==='signature'?'signature':key==='package_photos'?'photo':'file'} label={field.label}/>):'—';}return formatValue(value);}
   const [mediaExporting,setMediaExporting]=useState(false);
   const exportController=useRef<AbortController|null>(null);
@@ -126,7 +136,7 @@ export default function PackageTable({
       const font=await doc.embedFont(StandardFonts.Helvetica); const failures:string[]=[];
       const safe=(v:string)=>v.replace(/[^\x20-\x7e]/g,'?');
       function details(title:string, entries:[string,unknown][]){let page=doc.addPage([612,792]);let y=750;const line=(v:string)=>{if(y<45){page=doc.addPage([612,792]);y=750;}page.drawText(safe(v),{x:36,y,size:10,font});y-=15;};line(title.slice(0,95));for(const [label,value] of entries){const text=safe(label+': '+formatValue(value));for(let i=0;i<text.length;i+=85)line(text.slice(i,i+85));} }
-      let completed=0;const total=shownPackages.length+visibleCustom.length;
+      let completed=0;const total=shownPackages.length+standalone.length;
       for(const pkg of shownPackages){
         if(signal.aborted)throw new Error('Cancelled');setExportProgress(`Record ${completed+1} of ${total}`);
         const items:ExportMedia[]=[{label:'Intake photos',value:pkg.photo_urls?.length?pkg.photo_urls:pkg.photo_url,bucket:'package-photos'},{label:'Delivery photos',value:pkg.delivery_photo_urls?.length?pkg.delivery_photo_urls:pkg.delivery_photo_url,bucket:'package-photos'},{label:'Intake signature',value:pkg.intake_signature_url,bucket:'package-photos'}];
@@ -134,9 +144,11 @@ export default function PackageTable({
         const saved=await bounded(loadRecordFields({packageId:pkg.id,deliveryId:pkg.delivery_id,externalPickupId:pkg.external_pickup_id}),signal);
         for(const f of saved)if(mediaTypes.has(f.field_type))items.push({label:f.field_label,value:f.field_value});
         details(`Package ${pkg.internal_tracking_number||pkg.tracking_number}`, [['Addressee',pkg.recipient_name],['Tracking',pkg.tracking_number],['Building',pkg.building],['Room',pkg.room_number],...saved.filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,f.field_value] as [string,unknown])]);
-        await appendMedia(doc,`Package ${pkg.internal_tracking_number||pkg.tracking_number} | ${pkg.recipient_name}`,items,signal,failures);completed++;
+        await appendMedia(doc,`Package ${pkg.internal_tracking_number||pkg.tracking_number} | ${pkg.recipient_name}`,items,signal,failures);
+        for(const {row} of related(pkg.id)){details(`Related: ${row.configuration_snapshot?.form_name??row.form_key} | Package ${pkg.internal_tracking_number||pkg.tracking_number}`,fields(row).filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,row.field_values[f.field_key]]));await appendMedia(doc,`Related submission ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})),signal,failures);}
+        completed++;
       }
-      for(const {row} of visibleCustom){if(signal.aborted)throw new Error('Cancelled');setExportProgress(`Record ${completed+1} of ${total}`);details(row.configuration_snapshot?.form_name??row.form_key,fields(row).filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,row.field_values[f.field_key]]));await appendMedia(doc,`${row.configuration_snapshot?.form_name??row.form_key} | ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})),signal,failures);completed++;}
+      for(const {row} of standalone){if(signal.aborted)throw new Error('Cancelled');setExportProgress(`Record ${completed+1} of ${total}`);details(row.configuration_snapshot?.form_name??row.form_key,fields(row).filter(f=>!mediaTypes.has(f.field_type)).map(f=>[f.field_label,row.field_values[f.field_key]]));await appendMedia(doc,`${row.configuration_snapshot?.form_name??row.form_key} | ${row.submission_id}`,fields(row).filter(f=>mediaTypes.has(f.field_type)).map(f=>({label:f.field_label,value:row.field_values[f.field_key]})),signal,failures);completed++;}
       if(failures.length)details('Attachment failures',failures.map((f,i)=>[String(i+1),f]));
       if(signal.aborted)throw new Error('Cancelled');setExportProgress('Generating PDF…');
       if(!doc.getPageCount()){alert('No attachments in filtered records.');return;}
@@ -446,6 +458,7 @@ export default function PackageTable({
                       Media
                     </button>
 
+                    {related(pkg.id).map(({row})=><button key={row.submission_id} className="text-xs underline text-blue-700" onClick={()=>{setDetail(row.submission_id);setLinkTarget(pkg.id);setLinkError('');}}>Related: {row.configuration_snapshot?.form_name??row.form_key}</button>)}
                     {/* Edit Package */}
                     <button
                       type="button"
@@ -488,14 +501,14 @@ export default function PackageTable({
             );
           })}
 
-          {visibleCustom.map(({row,values})=><tr key={'custom:'+row.submission_id} className="bg-blue-50/40">
+          {standalone.map(({row,values})=><tr key={'custom:'+row.submission_id} className="bg-blue-50/40">
             <td className="p-2">—</td>{activeColumns.map(c=><td key={c.id} className="p-2">{c.target==='legacy:0'?<><strong>{row.configuration_snapshot?.form_name??row.form_key}</strong><div className="text-xs">Custom submission</div></>:c.target==='legacy:1'?formatValue(values.tracking_number):c.target==='legacy:2'?formatValue(values.recipient_name):c.target==='legacy:3'?[values.building,values.room_number].filter(v=>v!=null).map(formatValue).join(' / ')||'—':c.target==='legacy:5'?formatDateTime(row.submitted_at):c.target==='legacy:10'?'Custom':c.target.startsWith('legacy:')?'—':renderValue(c.target,values[c.target])}</td>)}
-            <td className="p-2"><button className="underline text-blue-700" onClick={()=>setDetail(detail===row.submission_id?'':row.submission_id)}>View</button></td>
+            <td className="p-2"><button className="underline text-blue-700" onClick={()=>{setDetail(detail===row.submission_id?'':row.submission_id);setLinkTarget(links[row.submission_id]??'');setLinkError('');}}>View</button></td>
           </tr>)}
           {shownPackages.length===0&&visibleCustom.length===0&&!customLoading&&<tr><td colSpan={activeColumns.length+2} className="p-4">No matching records.</td></tr>}
         </tbody>
       </table>
-      {visibleCustom.filter(({row})=>row.submission_id===detail).map(({row})=><section key={row.submission_id} className="border rounded p-4 space-y-3"><h3 className="font-bold">Submission {row.submission_id}</h3><CustomRecordActions key={row.submission_id} row={row} onDone={()=>{setDetail('');setRevision(v=>v+1);}}/>{fields(row).map(f=><div key={f.field_key}><p className="font-semibold">{f.field_label}</p>{mediaTypes.has(f.field_type)?attachmentPaths(row.field_values[f.field_key]).map((path,i)=><SavedAttachment key={i} path={path} type={f.field_type} label={f.field_label}/>):<p className="whitespace-pre-wrap break-words">{formatValue(row.field_values[f.field_key])}</p>}</div>)}</section>)}
+      {customRows.filter(({row})=>row.submission_id===detail).map(({row})=><section key={row.submission_id} className="border rounded p-4 space-y-3"><h3 className="font-bold">Submission {row.submission_id}</h3><div className="border rounded p-3 space-y-2"><strong>Package relationship</strong><p className="text-xs">Choose a package from the current filtered records, or leave independent.</p><select className="border rounded p-2 w-full" value={linkTarget} onChange={e=>setLinkTarget(e.target.value)}><option value="">Independent record</option>{linkTarget&&!filteredPackages.some(p=>p.id===linkTarget)&&<option value={linkTarget}>Current linked package ({linkTarget})</option>}{filteredPackages.map(p=><option key={p.id} value={p.id}>{p.internal_tracking_number||p.tracking_number} — {p.recipient_name}</option>)}</select><button disabled={linkBusy} className="border rounded p-2" onClick={()=>void changeLink(row.submission_id,linkTarget)}>Save relationship</button>{linkError&&<p role="alert" className="text-red-700">{linkError}</p>}</div><CustomRecordActions key={row.submission_id} row={row} onDone={()=>{setDetail('');setRevision(v=>v+1);}}/>{fields(row).map(f=><div key={f.field_key}><p className="font-semibold">{f.field_label}</p>{mediaTypes.has(f.field_type)?attachmentPaths(row.field_values[f.field_key]).map((path,i)=><SavedAttachment key={i} path={path} type={f.field_type} label={f.field_label}/>):<p className="whitespace-pre-wrap break-words">{formatValue(row.field_values[f.field_key])}</p>}</div>)}</section>)}
     </div>
   );
 }
