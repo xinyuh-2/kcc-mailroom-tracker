@@ -13,6 +13,7 @@ import NativeWorkspaceTab from '@/components/workspace/NativeWorkspaceTab';
 import CustomRecords from '@/components/records/CustomRecords';
 import AdminLogin from './components/AdminLogin';
 import AdminHeader from './components/AdminHeader';
+import DataSourceRegistry from '@/components/records/DataSourceRegistry';
 import RecordsTab from './components/RecordsTab';
 import PackageTable from './components/PackageTable';
 import BulkActions from './components/BulkActions';
@@ -182,14 +183,15 @@ async function handleSignOut() {
 
   return (
     <main className="min-h-screen bg-white text-slate-900">
-      <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 bg-[#243b53] px-4 py-3 text-white sm:px-6">
-        <div className="flex items-center gap-3"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5"/></svg><div><h1 className="text-lg font-semibold">KCC Mailroom</h1><p className="text-xs text-slate-200">Manager Console</p></div></div>
+      <header className="flex min-h-[64px] flex-wrap items-center justify-between gap-3 bg-[#172f49] px-4 py-3 text-white sm:px-6">
+        <div className="flex items-center gap-3"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-8 w-8 rounded-lg bg-white/10 p-1 text-sky-200" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5"/></svg><div><h1 className="text-lg font-semibold">KCC Mailroom</h1><p className="text-xs text-slate-200">Manager Console</p></div></div>
         <div className="flex flex-wrap items-center gap-3"><span className="max-w-[240px] break-all text-xs text-slate-200">{managerEmail}</span><button type="button" onClick={()=>void handleSignOut()} disabled={signingOut} className="rounded-md border border-white/30 px-3 py-2 text-xs font-semibold hover:bg-white/10 disabled:opacity-50">{signingOut?'Signing out…':'Sign out'}</button></div>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[224px_minmax(0,1fr)]">
         <AdminHeader activeView={activeView} setActiveView={setActiveView} packages={admin.packages} filteredPackages={admin.filteredPackages}/>
-        <div className="min-w-0 space-y-5 p-4 sm:p-6 lg:p-8">
-          {activeView==='records'&&<div><h2 className="text-2xl font-semibold tracking-tight text-slate-900">Main Log</h2><p className="mt-1 text-sm text-slate-500">Manage all mailroom records</p></div>}
+        <div className="min-w-0 space-y-5 bg-[#f5f7fb] p-3 sm:p-5 lg:p-6">
+
+        {activeView === 'data-connections' && <><h2 className="text-2xl font-semibold">Data Connections</h2><DataSourceRegistry /></>}
 
         {activeView.startsWith('page_') && <NativeWorkspaceTab key={activeView} pageKey={activeView} directory={admin.directory} onSaved={admin.loadAllData} />}
 
@@ -313,21 +315,23 @@ async function handleSignOut() {
   clearDateFilters={admin.clearDateFilters}
 >
 
-            {/* Bulk Package Actions */}
-            <BulkActions
+            {(filters, csvActions) => <PackageTable
+              filters={filters}
+              csvActions={csvActions}
+              bulkActions={<BulkActions
               selectedIds={admin.selectedIds}
               selectedPackages={admin.selectedPackages}
               updatingBulkStatus={admin.updatingBulkStatus}
               deletingBulk={admin.deletingBulk}
               handleBulkStatusUpdate={admin.handleBulkStatusUpdate}
               handleBulkDelete={admin.handleBulkDelete}
-            />
-
-            {/* Package Records Table */}
-            <PackageTable
+            />}
+              directory={admin.directory}
+              openIntake={()=>setActiveView('intake')}
               customFilter={{search:admin.search,status:admin.statusFilter,dateField:admin.dateField,selectedDate:admin.selectedDate,selectedMonth:admin.selectedMonth,startDate:admin.startDate,endDate:admin.endDate,sortOrder:admin.sortOrder}}
               loading={admin.loading}
               filteredPackages={admin.filteredPackages}
+              allPackages={admin.packages}
               selectedIds={admin.selectedIds}
               allFilteredSelected={admin.allFilteredSelected}
               updatingRowId={admin.updatingRowId}
@@ -338,9 +342,7 @@ async function handleSignOut() {
               setEditingPkg={admin.setEditingPkg}
               setReviewingPkg={admin.setReviewingPkg}
               handleDeletePackage={admin.handleDeletePackage}
-            />
-
-
+            />}
           </RecordsTab>
         )}
 

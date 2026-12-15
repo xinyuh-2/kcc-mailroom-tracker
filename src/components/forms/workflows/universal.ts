@@ -11,13 +11,18 @@ export async function submitUniversalCandidate(formKey: string, submission: Work
   const operation: Record<string, unknown> = {};
   if (formKey === 'intake' && options.existingPackageId) operation.existing_package_id = options.existingPackageId;
   if (formKey === 'external_pickup' && !Object.prototype.hasOwnProperty.call(system, 'package_ids') && options.packageIds?.length) operation.package_ids = options.packageIds;
-  const { data, error } = await supabase.rpc('submit_universal_form', {
+  const payload = {
     p_form_key: formKey,
     p_configuration_version: submission.p_configuration_version,
     p_submission_id: submission.p_submission_id,
     p_values: { ...system, ...custom },
     p_operation: operation,
-  });
+  };
+  const { data, error } = options.intakeRequestId
+    ? await supabase.rpc('complete_universal_intake_request', {
+        p_request: options.intakeRequestId, p_payload: payload,
+      })
+    : await supabase.rpc('submit_universal_form', payload);
   if (error) throw new Error(error.message);
   if (!data || data.success !== true || typeof data.record_id !== 'string') throw new Error('Submission result uncertain. Check records before retrying.');
   return data;

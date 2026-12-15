@@ -7,7 +7,7 @@ import type {
 } from '../types';
 
 import { exportToCsv } from '../utils/exportCsv';
-import { exportToPdf } from '../utils/exportPdf';
+
 
 interface BulkActionsProps {
   selectedIds: string[];
@@ -42,25 +42,10 @@ export default function BulkActions({
 
       {/* Selected Record Count */}
       <span className="text-sm font-bold text-blue-950">
-        {selectedCount} record(s) selected
+        {selectedCount} package(s) selected
       </span>
 
       <div className="flex flex-wrap gap-2">
-
-        {/* Export Selected PDF */}
-        <button
-          type="button"
-          disabled={selectedCount === 0}
-          onClick={() =>
-            void exportToPdf(
-              selectedPackages,
-              'Selected Mailroom Package Records'
-            )
-          }
-          className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold"
-        >
-          Export PDF ({selectedCount})
-        </button>
 
         {/* Export Selected CSV */}
         <button

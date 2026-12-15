@@ -17,6 +17,7 @@ import DynamicMediaField from './DynamicMediaField';
 import DynamicBarcodeField from './DynamicBarcodeField';
 import DynamicTrackingCheck from './DynamicTrackingCheck';
 import DynamicDirectoryField from './DynamicDirectoryField';
+import IntakeRequests, {type RequestRow} from './IntakeRequests';
 import DynamicUnattendedSelector, { type UnattendedReport } from './DynamicUnattendedSelector';
 
 import DynamicPackageSelector, {
@@ -32,6 +33,7 @@ export interface DynamicSubmission {
   p_submission_id: string;
   p_custom_values: Record<string, unknown>;
   p_system_values?: Record<string, unknown>;
+  intakeRequestId?: string;
   existingPackageId?: string | null;
   recipientName?: string;
   packageIds?: string[];
@@ -106,6 +108,7 @@ function ConfiguredForm({
   const [message, setMessage] = useState('');
   const [success, setSuccess] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+  const [request,setRequest]=useState<RequestRow|null>(null);
   const [selectedReport, setSelectedReport] = useState<UnattendedReport | null>(null);
   const showUnattended = includeSystemFields && configuration.form_key === 'intake';
 
@@ -445,7 +448,8 @@ function ConfiguredForm({
     setSaving(true);
 
     try {
-      await onSubmit({ ...payload, ...(configuration.form_key === 'external_pickup' ? { packageIds: selectedPackages.map(pkg => pkg.id) } : {}), ...(configuration.form_key === 'delivery' ? { recipientName: selectedPackages[0]?.recipient_name ?? '' } : {}), ...(configuration.form_key === 'intake' && selectedReport ? { existingPackageId: selectedReport.id } : {}) });
+      await onSubmit({ ...payload, ...(showUnattended && request ? {intakeRequestId:request.request_id}:{}), ...(configuration.form_key === 'external_pickup' ? { packageIds: selectedPackages.map(pkg => pkg.id) } : {}), ...(configuration.form_key === 'delivery' ? { recipientName: selectedPackages[0]?.recipient_name ?? '' } : {}), ...(configuration.form_key === 'intake' && selectedReport ? { existingPackageId: selectedReport.id } : {}) });
+      setRequest(null);
       setSelectedReport(null);
       setSelectedPackages([]);
 
@@ -502,7 +506,14 @@ function ConfiguredForm({
       className="space-y-4"
       aria-busy={saving || uploading}
     >
-      {showUnattended && <DynamicUnattendedSelector selected={selectedReport} onSelect={handleReportSelect} disabled={blocked} />}
+      {showUnattended && !previewOnly && !selectedReport &&
+        <IntakeRequests selected={request} disabled={blocked} choose={next=>{
+          if(blocked || submitLock.current || busyFields.current.size) return;
+          if(!window.confirm('Change the intake source and clear unsaved entries?')) return;
+          handleReportSelect(null);
+          setRequest(next);
+        }}/>}
+      {showUnattended && !request && <DynamicUnattendedSelector selected={selectedReport} onSelect={handleReportSelect} disabled={blocked} />}
       {showUnattended && <div className="rounded-lg border bg-slate-50 p-3 text-sm">
         <strong>Internal Tracking Number</strong>
         <p>{selectedReport ? selectedReport.internal_tracking_number || 'Not assigned' : 'Generated automatically when saved.'}</p>

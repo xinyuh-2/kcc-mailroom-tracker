@@ -1,6 +1,7 @@
 
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { supabase } from '@/lib/supabase';
@@ -52,10 +53,10 @@ export default function AdminLogin({
         .maybeSingle();
 
       if (roleError || roleData?.role !== 'manager') {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({scope:'local'});
 
         throw new Error(
-          'Access denied. Manager permissions are required.'
+          'Your account needs manager access. Contact your mailroom administrator.'
         );
       }
 
@@ -84,7 +85,7 @@ export default function AdminLogin({
 
         <div className="space-y-1">
           <h1 className="text-xl font-extrabold text-gray-900">
-            Manager Admin Access
+            Manager sign-in
           </h1>
 
           <p className="text-sm font-semibold text-gray-600">
@@ -154,13 +155,14 @@ export default function AdminLogin({
         <button
           type="submit"
           disabled={loading}
-          className="w-full bg-gray-900 hover:bg-black disabled:opacity-50 text-white py-3 rounded-xl font-bold text-base"
+          className="w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white py-3 rounded-xl font-bold text-base"
         >
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
 
         <p className="text-xs text-center text-gray-500">
-          Authorized mailroom managers only.
+          New to KCC Mailroom?{' '}
+          <Link href="/admin/register" className="font-semibold text-blue-700 hover:underline">Create an account</Link>
         </p>
 
       </form>

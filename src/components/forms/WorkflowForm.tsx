@@ -49,7 +49,7 @@ export default function WorkflowForm({
     const result = await executeWorkflow(
       formKey,
       submission,
-      { ...options, ...(formKey === 'external_pickup' ? { packageIds: submission.packageIds ?? options.packageIds } : {}), ...(formKey === 'delivery' ? { recipientName: submission.recipientName ?? options.recipientName } : {}), ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) },
+      { ...options, ...(formKey==='intake' && submission.intakeRequestId ? {intakeRequestId:submission.intakeRequestId}:{}), ...(formKey === 'external_pickup' ? { packageIds: submission.packageIds ?? options.packageIds } : {}), ...(formKey === 'delivery' ? { recipientName: submission.recipientName ?? options.recipientName } : {}), ...(formKey === 'intake' && submission.existingPackageId !== undefined ? { existingPackageId: submission.existingPackageId } : {}) },
       engine
     );
 

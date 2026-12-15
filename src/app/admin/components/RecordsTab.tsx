@@ -11,6 +11,7 @@ import type {
 import RecordsCalendar from './RecordsCalendar';
 import type { DateField } from './RecordsCalendar';
 
+import { exportToPdf } from '../utils/exportPdf';
 import { exportToCsv } from '../utils/exportCsv';
 
 interface RecordsTabProps {
@@ -44,7 +45,7 @@ interface RecordsTabProps {
 
   clearDateFilters: () => void;
 
-  children: ReactNode;
+  children: (filters: ReactNode, csvActions: ReactNode) => ReactNode;
 }
 
 export default function RecordsTab({
@@ -158,74 +159,18 @@ export default function RecordsTab({
         ? `${startDate || 'Any date'} – ${endDate || 'Any date'}`
         : 'All Dates';
 
-  const pendingCount = filteredPackages.filter(
-    (p) => p.status === 'Pending'
-  ).length;
-
-  const deliveredCount = filteredPackages.filter(
-    (p) => p.status === 'Delivered'
-  ).length;
-
-  return (
-    <div className="space-y-4">
-
-      {/* Compact Statistics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-
-        <div className="bg-white border rounded-lg px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500">
-            Total Records
-          </p>
-          <p className="text-xl font-extrabold text-gray-900">
-            {packages.length}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-lg px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500">
-            Matching Records
-          </p>
-          <p className="text-xl font-extrabold text-blue-700">
-            {filteredPackages.length}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-lg px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500">
-            Pending
-          </p>
-          <p className="text-xl font-extrabold text-amber-600">
-            {pendingCount}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-lg px-4 py-2">
-          <p className="text-xs font-semibold text-gray-500">
-            Delivered
-          </p>
-          <p className="text-xl font-extrabold text-emerald-700">
-            {deliveredCount}
-          </p>
-        </div>
-
-      </div>
-
-      {/* Main Records Panel */}
-      <div className="bg-white p-4 rounded-xl shadow border border-gray-200 space-y-3">
-
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3">
-
-          <div>
-            <h3 className="text-lg font-extrabold text-gray-900">
-              Package Records
-            </h3>
-
-            <p className="text-xs text-gray-500">
-              Showing {filteredPackages.length} of {packages.length} records
-            </p>
-          </div>
-
+  const filters = <>
+    <label className="relative min-w-[175px] flex-1">
+      <svg aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input type="search" aria-label="Search records" value={search} onChange={e=>setSearch(e.target.value)}
+        placeholder="Search records…" className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-2"/>
+    </label>
+    <select aria-label="Package status" value={statusFilter} onChange={e=>setStatusFilter(e.target.value as StatusFilter)}>
+      <option value="All">All statuses</option>
+      <option value="Pending">Pending</option>
+      <option value="Delivered">Delivered</option>
+      <option value="Unattended">Unattended</option>
+    </select>
           {/* Floating Calendar */}
           <div
             ref={calendarRef}
@@ -242,7 +187,7 @@ export default function RecordsTab({
               onClick={() =>
                 setCalendarOpen((previous) => !previous)
               }
-              className={`relative w-9 h-9 flex items-center justify-center rounded-lg border transition ${
+              className={`relative h-[38px] px-3 gap-2 text-[13px] flex items-center justify-center rounded-lg border transition ${
                 calendarOpen || hasDateFilter
                   ? 'bg-blue-700 text-white border-blue-700'
                   : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
@@ -272,6 +217,7 @@ export default function RecordsTab({
                 <path d="M8 14h2M14 14h2M8 17h2M14 17h2" />
               </svg>
 
+              <span>{hasDateFilter ? activeDateLabel : "Dates"}</span>
               {hasDateFilter && (
                 <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-orange-400 border border-white rounded-full" />
               )}
@@ -360,71 +306,11 @@ export default function RecordsTab({
 
           </div>
 
-        </div>
 
-        {/* Search and Status Toolbar */}
-        <div className="flex flex-col sm:flex-row gap-2">
-
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tracking #, recipient, building..."
-            className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:border-blue-600 focus:outline-none"
-          />
-
-          <select
-            value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as StatusFilter)
-            }
-            className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white font-semibold"
-          >
-            <option value="All">All Statuses</option>
-            <option value="Pending">Pending</option>
-            <option value="Delivered">Delivered</option>
-            <option value="Unattended">Unattended</option>
-          </select>
-
-        </div>
-
-        {/* Active Filter and Export Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-
-          <div className="flex flex-wrap items-center gap-2">
-
-            <span
-              className={`text-xs font-semibold ${
-                hasDateFilter
-                  ? 'text-blue-700 bg-blue-50 px-2 py-1 rounded-md'
-                  : 'text-gray-500'
-              }`}
-            >
-              {dateField === 'received_at'
-                ? 'Intake'
-                : 'Release'}: {activeDateLabel}
-            </span>
-
-            {hasDateFilter && (
-              <button
-                type="button"
-                onClick={() => { clearDateFilters(); setCalendarOpen(false); }}
-                className="text-xs text-gray-500 hover:text-red-600 font-semibold"
-              >
-                Clear ×
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={clearAllFilters}
-              className="text-xs text-gray-500 hover:text-gray-900 font-semibold"
-            >
-              Reset All
-            </button>
-
-          </div>
-
+    {(search || statusFilter!=='All' || hasDateFilter || sortOrder==='oldest' || dateField!=='received_at') &&
+      <button type="button" className="text-xs font-medium text-blue-700" onClick={clearAllFilters}>Clear filters</button>}
+  </>;
+  const csvActions = (
           <div className="flex flex-wrap gap-2">
 
             <button
@@ -441,7 +327,11 @@ export default function RecordsTab({
               }
               className="px-3 py-2 rounded-md font-bold text-xs bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
             >
-              CSV Filtered ({filteredPackages.length})
+              Filtered packages CSV ({filteredPackages.length})
+            </button>
+            <button type="button" disabled={!filteredPackages.length || invalidRange}
+              onClick={()=>void exportToPdf(filteredPackages,'Mailroom Filtered Report')}>
+              Filtered packages PDF ({filteredPackages.length})
             </button>
 
             <button
@@ -455,18 +345,10 @@ export default function RecordsTab({
               }
               className="px-3 py-2 rounded-md font-bold text-xs bg-gray-900 hover:bg-black text-white disabled:opacity-50"
             >
-              CSV All ({packages.length})
+              All packages CSV ({packages.length})
             </button>
 
           </div>
-
-        </div>
-
-        {/* Bulk Actions and Package Table */}
-        {children}
-
-      </div>
-
-    </div>
   );
+  return children(filters, csvActions);
 }

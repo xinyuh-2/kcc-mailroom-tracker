@@ -2,6 +2,7 @@ import type { PackageItem } from '@/types/mailroom';
 
 export type AdminView =
   | `page_${string}`
+  | 'data-connections'
   | 'custom-records'
   | 'records'
   | 'intake'

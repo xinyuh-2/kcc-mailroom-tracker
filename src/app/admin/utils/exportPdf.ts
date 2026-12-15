@@ -1,3 +1,5 @@
+import type { RecordRow } from '@/components/records/CustomRecords';
+import { submissionSections } from '@/lib/submissionSections';
 import { resolveMediaReference } from '@/lib/universalMedia';
 import { loadRecordFields, groupRecordFields, attachmentPaths, formatValue, mediaTypes, type SavedField } from '@/lib/recordFields';
 
@@ -49,13 +51,13 @@ async function exportSignature(p: AdminPackageRow, raw: ReturnType<typeof extrac
 }
 
 // Embed authorized custom images before printing; never export private signed URLs.
-async function renderSavedField(field: SavedField): Promise<string> {
+async function renderSavedField(field: Pick<SavedField, 'field_label' | 'field_type' | 'field_value'>): Promise<string> {
   const label = escapeHtml(field.field_label);
   let content = '';
   if (mediaTypes.has(field.field_type)) {
     const paths = attachmentPaths(field.field_value);
     const items = await Promise.all(paths.map(async (path, index) => {
-      if (field.field_type === 'file') return `<div>Attachment ${index + 1}: ${escapeHtml(path.split('/').pop() || 'File')}</div>`;
+      if (field.field_type === 'file') return `<div>Attachment ${index + 1}: ${escapeHtml(path.split(/[?#]/)[0].split('/').pop() || 'File')}</div>`;
       try {
         const resolved = await resolveMediaReference(path);
         const response = await fetch(resolved);
@@ -86,9 +88,31 @@ async function renderSavedSections(p: AdminPackageRow): Promise<string> {
   return (await Promise.all(groups.map(async group => `<section><div class="section-title">${escapeHtml(group.title)}</div>${(await Promise.all(group.fields.map(renderSavedField))).join('')}</section>`))).join('');
 }
 
+type FormReport = {
+  related?: (packageId: string) => RecordRow[];
+  standalone?: RecordRow[];
+  order?: string[];
+};
+
+async function renderSubmission(row: RecordRow) {
+  const sections = await Promise.all(submissionSections(row).map(async section => {
+    const fields = await Promise.all(section.fields.map(field => renderSavedField({
+      ...field, field_value: row.field_values[field.field_key],
+    })));
+    return `<section><div class="section-title">${escapeHtml(section.title)}</div>${fields.join('')}</section>`;
+  }));
+  return `<section class="submission">
+    <div class="card-head"><strong>${escapeHtml(row.configuration_snapshot?.form_name || row.form_key)}</strong>
+    <span class="badge">v${escapeHtml(row.configuration_version)}</span></div>
+    <div class="muted">Submission ${escapeHtml(row.submission_id)} · ${escapeHtml(formatHst(row.submitted_at))} HST</div>
+    ${sections.join('') || '<p>No saved fields.</p>'}
+  </section>`;
+}
+
 export async function exportToPdf(
   rows: AdminPackageRow[],
-  reportTitle = 'Mailroom Report'
+  reportTitle = 'Mailroom Report',
+  forms: FormReport = {}
 ) {
   const printWindow = window.open(
     '',
@@ -129,7 +153,9 @@ export async function exportToPdf(
   ).length;
 
   try {
-    const cardsHtml = await Promise.all(
+    const standalone = forms.standalone ?? [];
+    const total = rows.length + standalone.length;
+    let cardsHtml = await Promise.all(
       rows.map(async (p) => {
         const rec = p as AdminPackageRow &
           Record<string, unknown>;
@@ -416,11 +442,21 @@ export async function exportToPdf(
             </div>
 
             ${savedSections}
+            ${(await Promise.all((forms.related?.(p.id) ?? []).map(renderSubmission))).join('')}
           </div>
         `;
       })
     );
 
+    for (const row of standalone) {
+      cardsHtml.push(`<div class="card">${await renderSubmission(row)}</div>`);
+    }
+    if (forms.order) {
+      const keys = [...rows.map(p=>'pkg:'+p.id), ...standalone.map(r=>'form:'+r.submission_id)];
+      const byId = new Map(keys.map((id,i)=>[id,cardsHtml[i]]));
+      // A linked form already rendered inside its package has no separate card.
+      cardsHtml = forms.order.flatMap(id=>byId.get(id) ?? []);
+    }
     const html = `
       <!doctype html>
       <html>
@@ -493,6 +529,8 @@ export async function exportToPdf(
               break-inside: auto;
             }
 
+            .submission { margin-top: 16px; }
+            .submission .card-head, .section-title { break-after: avoid; }
             .dynamic-field { padding: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid; }
             .section-title { break-after: avoid; }
             .unattended-card {
@@ -685,21 +723,21 @@ export async function exportToPdf(
 
           <div class="sub">
             Generated ${escapeHtml(formatHst(new Date().toISOString()) + ' HST')}
-            • ${rows.length} record(s)
+            • ${total} record(s)
           </div>
 
           <div class="confidential">
             CONFIDENTIAL — AUTHORIZED MAILROOM PERSONNEL ONLY
           </div>
 
-          <div class="summary-grid">
+          ${rows.length ? `<div class="summary-grid">
 
             <div class="summary-card">
               <div class="summary-label">
                 Total Records
               </div>
               <div class="summary-number">
-                ${rows.length}
+                ${total}
               </div>
             </div>
 
@@ -739,7 +777,7 @@ export async function exportToPdf(
               </div>
             </div>
 
-          </div>
+          </div>` : ''}
 
           ${
             cardsHtml.length > 0

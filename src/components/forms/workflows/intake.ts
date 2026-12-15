@@ -3,6 +3,7 @@ import type { WorkflowSubmission } from './types';
 import { findTrackingMatches, isBlockingMatch } from './tracking';
 
 interface IntakeOptions {
+  intakeRequestId?: string;
   existingPackageId?: string | null;
 }
 
@@ -117,10 +118,9 @@ export async function submitIntake(
     throw new Error('Intake cancelled for tracking number review.');
   }
 
-  const { data, error } = await supabase.rpc(
-    'submit_package_intake_flex',
-    payload
-  );
+  const { data, error } = options.intakeRequestId
+    ? await supabase.rpc('complete_intake_request', {p_request:options.intakeRequestId,p_payload:payload})
+    : await supabase.rpc('submit_package_intake_flex', payload);
 
   if (error) {
     if (error.code === '23505' && error.message.includes('idx_packages_unique_pending_tracking')) {

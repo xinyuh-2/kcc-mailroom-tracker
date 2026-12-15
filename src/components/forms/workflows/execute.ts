@@ -12,6 +12,7 @@ import { getWorkflow } from './registry';
 import type { WorkflowSubmission } from './types';
 
 export interface WorkflowExecutionOptions {
+  intakeRequestId?: string;
   existingPackageId?: string | null;
   recipientName?: string;
   packageIds?: string[];
@@ -33,6 +34,9 @@ export async function executeWorkflow(
 ): Promise<WorkflowExecutionResult> {
 
   const workflow = getWorkflow(formKey);
+  if (options.intakeRequestId && (workflow.type !== 'package_intake' || options.existingPackageId)) {
+    throw new Error('Choose a single report for Package Intake.');
+  }
 
   // Prevent unfinished workflows from
   // writing to the production database.
@@ -64,6 +68,7 @@ export async function executeWorkflow(
       recordId = await submitIntake(
         submission,
         {
+          intakeRequestId: options.intakeRequestId,
           existingPackageId:
             options.existingPackageId ?? null,
         }
