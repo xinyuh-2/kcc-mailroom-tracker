@@ -204,7 +204,7 @@ export default function PackageLogTable({ packages, onExtractedTrackingNumber }:
               <th className="p-3">Location</th>
               <th className="p-3">Tracking</th>
               <th className="p-3">Received</th>
-              <th className="p-3">Picked Up By</th>
+              <th className="p-3">Received By</th>
               <th className="p-3">Released (HST)</th>
               <th className="p-3">Release Method</th>
               <th className="p-3">Intake Photo</th>
