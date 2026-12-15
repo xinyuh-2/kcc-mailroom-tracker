@@ -4,6 +4,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { uploadWorkflowMedia } from '@/components/forms/workflows/media';
 import type { DynamicFieldProps } from './DynamicField';
+import CompanionCamera from './CompanionCamera';
+import type { CameraSession } from '@/lib/companionCamera';
 
 export interface DynamicMediaFieldProps
   extends DynamicFieldProps {
@@ -11,6 +13,13 @@ export interface DynamicMediaFieldProps
   engine?: 'legacy' | 'universal';
   getSubmissionId: () => string;
   onBusyChange?: (busy: boolean) => void;
+  companion?: {
+    session: CameraSession | null;
+    onSession: (s: CameraSession | null) => void;
+    draftKey: string;
+    ready: boolean;
+    canAccept: () => boolean;
+  };
 }
 
 export default function DynamicMediaField({
@@ -23,6 +32,7 @@ export default function DynamicMediaField({
   engine = 'legacy',
   getSubmissionId,
   onBusyChange,
+  companion,
 }: DynamicMediaFieldProps) {
   const id = useId();
 
@@ -172,6 +182,27 @@ export default function DynamicMediaField({
       await uploadFiles(files);
     } catch (err) {
       showError(err);
+    } finally {
+      finishUpload();
+    }
+  }
+
+  async function receiveCompanionPhoto(file: File) {
+    if (
+      !mounted.current ||
+      !companion?.canAccept() ||
+      paths.length >= max ||
+      !beginUpload()
+    ) {
+      throw new Error('Intake is busy or the photo limit is reached.');
+    }
+
+    try {
+      await uploadFiles([file]);
+
+      if (!mounted.current) {
+        throw new Error('Intake draft closed.');
+      }
     } finally {
       finishUpload();
     }
@@ -390,6 +421,15 @@ export default function DynamicMediaField({
           </label>
         </div>
       ) : null}
+
+      {companion && (
+        <CompanionCamera
+          {...companion}
+          remaining={Math.max(0, max - paths.length)}
+          disabled={blocked}
+          onPhoto={receiveCompanionPhoto}
+        />
+      )}
 
       {paths.map((path, index) => (
         <div

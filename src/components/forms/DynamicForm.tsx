@@ -1,6 +1,11 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  cameraEnabled,
+  disconnectCamera,
+  type CameraSession
+} from '@/lib/companionCamera';
 
 import type { FormConfiguration } from '@/types/formConfig';
 import type { DirectoryEntry } from '@/types/mailroom';
@@ -108,6 +113,24 @@ function ConfiguredForm({
   const [message, setMessage] = useState('');
   const [success, setSuccess] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+
+  const [cameraSession, setCameraSession] =
+    useState<CameraSession | null>(null);
+
+  const cameraRef = useRef<CameraSession | null>(null);
+
+  function updateCameraSession(s: CameraSession | null) {
+    cameraRef.current = s;
+    setCameraSession(s);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (cameraRef.current) {
+        void disconnectCamera(cameraRef.current).catch(() => {});
+      }
+    };
+  }, []);
   const [request,setRequest]=useState<RequestRow|null>(null);
   const [selectedReport, setSelectedReport] = useState<UnattendedReport | null>(null);
   const showUnattended = includeSystemFields && configuration.form_key === 'intake';
@@ -400,6 +423,31 @@ function ConfiguredForm({
           formKey={configuration.form_key}
           engine={engine}
           getSubmissionId={form.getSubmissionId}
+          companion={
+            cameraEnabled &&
+            !previewOnly &&
+            engine === 'legacy' &&
+            configuration.form_key === 'intake' &&
+            props.field.is_system &&
+            props.field.field_key === 'intake_photos' &&
+            type === 'photo'
+              ? {
+                  session: cameraSession,
+                  onSession: updateCameraSession,
+                  draftKey:
+                    String(resetKey) + ':' +
+                    String(form.values.tracking_number ?? ''),
+                  ready:
+                    typeof form.values.tracking_number === 'string' &&
+                    form.values.tracking_number.trim().length > 0,
+                  canAccept: () =>
+                    !disabled &&
+                    !previewOnly &&
+                    !submitLock.current &&
+                    busyFields.current.size === 0
+                }
+              : undefined
+          }
           onBusyChange={busy =>
             setMediaBusy(
               props.field.field_key,
